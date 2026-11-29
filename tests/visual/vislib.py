@@ -35,6 +35,8 @@ def prepare_out():
         (OUT / d).mkdir(parents=True)
     for f in ('review.png', 'report.html', 'results.json'):
         (OUT / f).unlink(missing_ok=True)
+    for p in OUT.glob('results.part*.json'):
+        p.unlink()
     RESULTS.clear()
 
 
@@ -96,6 +98,25 @@ def write_report():
     _review_png(changed)
     _report_html(changed)
     return [r['name'] for r in changed]
+
+
+def save_part(no):
+    """分けて流した組の結果を results.part<no>.json に残す（まとめは全部の組の後に merge_parts が作る）"""
+    OUT.mkdir(parents=True, exist_ok=True)
+    (OUT / f'results.part{no}.json').write_text(json.dumps(RESULTS, ensure_ascii=False), encoding='utf-8')
+
+
+def merge_parts():
+    """分けて流した組の結果を合わせて、まとめ（write_report）を作る。返り値は変化した画面の名前"""
+    RESULTS.clear()
+    for p in sorted(OUT.glob('results.part*.json')):
+        try:
+            RESULTS.extend(json.loads(p.read_text(encoding='utf-8')))
+        except (OSError, ValueError):
+            pass
+        p.unlink(missing_ok=True)
+    RESULTS.sort(key=lambda r: r['name'])
+    return write_report()
 
 
 def _review_png(changed, col=440, max_h=1400, limit=12):

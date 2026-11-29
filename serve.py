@@ -14,8 +14,8 @@ from core.output import bplist, bsfind, oneclick
 from core.fetch import beatleader as bl, cover as song_cover, replay
 from core.fetch.http import BLClient, NetError
 from core.fetch.refresh import Refresher
-from core.settings import (DIFFICULTY, DIFFICULTY_SET_DEFAULT, DIFFICULTY_SET_SIZE, DIFFICULTY_SETS, INITIAL_SET_SIZE, SPEC, Settings,
-                           SettingsError, describe as describe_settings, difficulty_of, initial_target)
+from core.settings import (DIFFICULTY, DIFFICULTY_SET_DEFAULT, DIFFICULTY_SET_SIZE, DIFFICULTY_SETS, INITIAL_SET_SIZE, MAX_ARCHIVED,
+                           MAX_PRESETS, SPEC, Settings, SettingsError, describe as describe_settings, difficulty_of, initial_target)
 from core.store.db import Store
 from core.version import app_version
 
@@ -142,6 +142,7 @@ def _api_status(body):
             'autoRefresh': should_auto_refresh(v), 'autoRefreshHours': v['auto_refresh_hours'], 'uiScale': v['ui_scale'],
             'presets': SETTINGS.presets(brief=True), 'activePreset': SETTINGS.active_preset(), 'difficulty': _difficulty_info(),
             'group': _group_ids(),   # 組のセット（交互に選ぶ順。画面の「組を交互に選び直す」）
+            'archivedCount': len(SETTINGS.presets(brief=True, archived=True)),   # アーカイブしたセットの数（タブの並びの「アーカイブ」のボタン）
             'setup': _setup_state(v), 'updateCheck': v['update_check'], 'justUpdated': UPDATER.just_updated,
             'statsPrivate': STORE.meta('stats_public') == '0', 'statsNotice': v['stats_notice']}
 
@@ -179,6 +180,7 @@ def _api_settings_get(body):
     view = _view(body)
     v = view.values()
     return {'values': v, 'spec': describe_settings(), 'preset': view.preset, 'presets': SETTINGS.presets(),
+            'archivedCount': len(SETTINGS.presets(brief=True, archived=True)),
             'difficulty': _difficulty_info(), 'level': difficulty_of(v),
             # 全曲データの欄: 最後に BeatLeader からランク譜面を取った時・変化を確かめた時・その全曲データの作成時刻
             'maps': {k: int(STORE.meta(m) or 0) for k, m in (('fetchedAt', 'maps_fetched_at'), ('checkedAt', 'maps_checked_at'), ('asOf', 'song_details_as_of'))}}
@@ -247,7 +249,59 @@ def _api_presets_delete(body):
         STORE.conn.execute('DELETE FROM rec_lists WHERE preset=?', (pid,))
     with _session_lock:
         SESSION.pop(pid, None)
-    return {'presets': SETTINGS.presets(brief=True), 'activePreset': SETTINGS.active_preset()}
+    return _presets_state(archived=_archived_list())   # アーカイブしたセットも消せる（アーカイブの小さな画面）
+
+
+# ---- アーカイブ（使わないセットをしまっておき、後で戻す。core/settings.py の archive_preset・restore_preset） ----
+# アーカイブしたセットは SETTINGS.presets() などに出ないので、タブ・全部のセットを書き込む・組のセット（_group_ids・_other_songs＝
+# ほかのセットの曲を外す）・先に作る推定（warm_engine）・ホームの振り返り・取得の比較対象の人数から自動で外れる＝ほかのセットに影響しない。
+# 保存したリスト（rec_lists）・固定した曲・設定の値・画像は残す（戻すと元のとおり。リストは作った時のままで、今のデータで作り直すと
+# 変わる時は、いつもの「作り直す」の知らせが出る）。ゲームに書き込んだプレイリストのファイルには触らない
+def _archived_list():
+    """アーカイブしたセット（新しくアーカイブした順）と、アーカイブの小さな画面に出す中身（難しさ・モード・曲数・保存したリストの曲数・
+    最後に出力した時刻）"""
+    out = []
+    for p in SETTINGS.presets(archived=True):
+        v = p['values']
+        row = STORE.q1('SELECT payload FROM rec_lists WHERE preset=?', (p['id'],))
+        lst = _saved_list(row['payload']) if row else None
+        e = STORE.q1('SELECT MAX(e.exported_at) AS t FROM exports e JOIN recommendation_runs r ON r.run_id=e.run_id WHERE r.preset=?',
+                     (p['id'],))
+        out.append({'id': p['id'], 'name': p['name'], 'archivedAt': p['archived'], 'level': difficulty_of(v), 'modes': v['modes'],
+                    'playlistSize': v['playlist_size'], 'starMin': v['star_min'], 'starMax': v['star_max'],
+                    'songs': len(lst['items']) if lst else None, 'lastExport': e['t'] if e else None})
+    return sorted(out, key=lambda x: -x['archivedAt'])
+
+
+def _presets_state(**extra):
+    """セットを変える操作の応答（画面が並び・開いているセット・組・アーカイブの数を読み直す）"""
+    return {'presets': SETTINGS.presets(brief=True), 'activePreset': SETTINGS.active_preset(), 'group': _group_ids(),
+            'archivedCount': len(SETTINGS.presets(brief=True, archived=True)), **extra}
+
+
+@api('presets/archived')
+def _api_presets_archived(body):
+    return {'archived': _archived_list(), 'max': MAX_ARCHIVED, 'maxPresets': MAX_PRESETS}
+
+
+@api('presets/archive')
+def _api_presets_archive(body):
+    """id のセットをアーカイブする（使っているセットの最後の1つはできない）。開いていたセットなら最初のセットを開く。
+    アプリを閉じるまでの外した・入れ替えた曲（SESSION）だけは忘れる（固定・保存したリストは残す）"""
+    pid = _preset_arg(body, 'id')
+    _settings_call(SETTINGS.archive_preset, pid, time.time())
+    with _session_lock:
+        SESSION.pop(pid, None)
+    return _presets_state(archived=_archived_list())
+
+
+@api('presets/restore')
+def _api_presets_restore(body):
+    """アーカイブした id のセットを戻して（タブの一番後ろ）開く。使っているセットが上限（10）なら too-many-presets"""
+    pid = _preset_arg(body, 'id')
+    _settings_call(SETTINGS.restore_preset, pid)
+    SETTINGS.update({'active_preset': pid})
+    return _presets_state(archived=_archived_list())
 
 
 @api('presets/open')
@@ -1436,6 +1490,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._deny()
         if self.path.split('?', 1)[0] in ('', '/'):
             self.path = '/index.html'
+        if self.path.startswith('/fonts/'):
+            # 内蔵フォント（2つで約7MB）は覚えさせ、使う前に変わっていないかを確かめさせる（変わっていなければ Last-Modified で
+            # 304 を返して中身を送らない）。no-store のままだと、画面のテストでページを読み直すたびに 7MB を送ってフォントを
+            # 解析し直し、テストを同時に流すと CPU を取り合っていた（2026-11-15）。アプリは画面を切り替えても読み直さないので変わらない
+            self._cache_control = 'no-cache'
         return super().do_GET()
 
     def _oneclick(self, token, filename):

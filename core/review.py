@@ -10,7 +10,9 @@
 #  - ホームの表（last）は、曲ごとに「今回の結果」（出力から今までの一番の精度・その PP・総PP への寄与）と「出した時の狙い」（推定精度・
 #    増える総PP の見込み）を並べる。総PP への寄与の求め方は下の「総PP への寄与」（tools/play_report.py と同じ）
 import json
+import time
 
+from .estimate.clear import day_key
 from .estimate.ppcalc import WEIGHT_BASE, pp_from_row
 
 RECENT_EXPORTS = 5   # 振り返る出力の数（セットごと）
@@ -185,6 +187,18 @@ def _json(s):
     return d if isinstance(d, dict) else {}
 
 
+def _day_start(ts):
+    """日時（秒）→ その日（clear.day_key と同じ 0 時区切り）の始まりの日時（秒）"""
+    lt = time.localtime(ts)
+    return int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1)))
+
+
+def _pb_time(conn, lid, acc):
+    """その譜面の自己ベストの記録（score_history）のうち、精度が acc の物の日時（無ければ None）"""
+    r = conn.execute('SELECT MAX(timeset) FROM score_history WHERE leaderboard_id=? AND ABS(acc-?)<1e-9', (lid, acc)).fetchone()
+    return r[0] if r else None
+
+
 def _one(store, run_id, at, preset, player_id, fix):
     """1回の出力の結果（ホームの表）。曲は出力した曲（振り返りの記録がまだ無い曲＝出力の後に取得していない曲は「まだ」）。
     曲ごとに 出した時の狙い（est＝推定精度・expGain＝増える総PP の見込み＝おすすめの「総PP」）・出力の時点の自己ベスト（before）と、
@@ -192,19 +206,23 @@ def _one(store, run_id, at, preset, player_id, fix):
       acc     伸びた・初クリアは新しい自己ベスト、伸びなかった曲は出力の後のクリアの一番（無ければ None）
       pp      その精度の PP（今の式）。伸びた・初クリアは自己ベストの PP（scores）、伸びなかった曲は精度から求めた参考の値
       contrib 総PP への寄与（伸びた・初クリアだけ。出力の時点の並びにその曲の新しい自己ベストを入れた差）
-    まとめ: gain（全部の新しい自己ベストを一度に入れた差）・expected（出した時の見込み。Σ クリアの見込み × 見込み。クリアの見込みを
+      dayContrib  そのうち最後に伸ばした日（day）の分（その日に自己ベストを出した曲だけ。その日の始め＝出力より後なら出力の時の
+              並びに、その曲の新しい自己ベストを入れた差）。何日かに分けて伸ばすと contrib は全部の日の合計になり、BeatLeader の
+              プロフィールの増え（その日の分）と合わない（2026-11-18 に利用者が「計算が違う」と思った）ので分けて出す
+    まとめ: gain（全部の新しい自己ベストを一度に入れた差）・day（このリストの曲を最後に伸ばした日 'YYYY-MM-DD'。無ければ None）・
+    dayGain（その日に出した自己ベストを全部入れた差）・expected（出した時の見込み。Σ クリアの見込み × 見込み。クリアの見込みを
     残していない前の記録は Σ 見込みで、expectedClear が False）・played（遊んだ曲の数）・checked（出力の後に取得して確かめたか）"""
     conn = store.conn
     rows = conn.execute(
         'SELECT ri.leaderboard_id AS lid, ri.est_acc, ri.gain AS exp_gain, ri.reason, r.status, r.best_before, r.best_after, '
-        'r.attempt_max, l.hash, l.song_name, l.difficulty, l.stars, s.acc AS cur_acc, s.pp AS cur_pp '
+        'r.attempt_max, l.hash, l.song_name, l.difficulty, l.stars, s.acc AS cur_acc, s.pp AS cur_pp, s.timeset AS cur_ts '
         'FROM recommendation_items ri LEFT JOIN reviews r ON r.run_id=ri.run_id AND r.leaderboard_id=ri.leaderboard_id '
         'LEFT JOIN leaderboards l ON l.leaderboard_id=ri.leaderboard_id '
         'LEFT JOIN scores s ON s.player_id=? AND s.leaderboard_id=ri.leaderboard_id '
         'WHERE ri.run_id=? AND ri.exported=1 ORDER BY l.stars, ri.leaderboard_id', (player_id, run_id)).fetchall()
     base = pp_at(conn, player_id, at, fix)
     counts = dict.fromkeys(STATUSES, 0)
-    items, errs, new, with_clear = [], [], {}, bool(rows)
+    items, errs, new, set_at, with_clear = [], [], {}, {}, bool(rows)
     for r in rows:
         lid, status = r['lid'], r['status'] or 'notPlayed'
         reason = _json(r['reason'])
@@ -217,15 +235,29 @@ def _one(store, run_id, at, preset, player_id, fix):
             pp = r['cur_pp'] if same else acc_pp(conn, lid, acc)
         if status in SCORED and pp is not None:
             new[lid] = pp
+            set_at[lid] = r['cur_ts'] if same else _pb_time(conn, lid, acc)
         before = r['best_before'] if r['status'] else (reason.get('atExport') or {}).get('bestAcc')
         items.append({'id': lid, 'hash': r['hash'], 'song': r['song_name'], 'difficulty': r['difficulty'], 'stars': r['stars'],
                       'status': status, 'est': r['est_acc'], 'expGain': r['exp_gain'], 'clear': reason.get('clear'), 'before': before,
-                      'acc': acc, 'pp': pp, 'contrib': gain(base, {lid: pp}) if lid in new else None})
+                      'acc': acc, 'pp': pp, 'contrib': gain(base, {lid: pp}) if lid in new else None, 'dayContrib': None})
         errs.append({'status': status, 'est_acc': r['est_acc'], 'best_after': r['best_after'], 'attempt_max': r['attempt_max']})
+    # 最後に伸ばした日の分。比べる元はその日の始めの並び（出力がその日の途中なら出力の時の並び＝その日の分が出力からの分を超えない）
+    day, day_gain = None, None
+    times = [t for t in set_at.values() if t]
+    if times:
+        last_t = max(times)
+        day, t0 = day_key(last_t), _day_start(last_t)
+        base_day = pp_at(conn, player_id, t0, fix) if t0 > at else base
+        on_day = {lid: new[lid] for lid, t in set_at.items() if t and day_key(t) == day}
+        for x in items:
+            if x['id'] in on_day:
+                x['dayContrib'] = gain(base_day, {x['id']: on_day[x['id']]})
+        day_gain = gain(base_day, on_day)
     clear = lambda x: 1.0 if not with_clear or x['clear'] is None else x['clear']
     return {
         'preset': preset, 'exportedAt': at, 'counts': counts, 'estError': est_error(errs), 'items': items,
-        'gain': gain(base, new), 'expected': sum((x['expGain'] or 0.0) * clear(x) for x in items), 'expectedClear': with_clear,
+        'gain': gain(base, new), 'day': day, 'dayGain': day_gain,
+        'expected': sum((x['expGain'] or 0.0) * clear(x) for x in items), 'expectedClear': with_clear,
         'played': len(items) - counts['notPlayed'], 'checked': any(r['status'] for r in rows),
     }
 

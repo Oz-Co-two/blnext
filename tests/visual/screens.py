@@ -46,6 +46,14 @@ def manual_order(a):
     a.serve._api_recommend_order({'ids': [c['leaderboard_id'] for c in r['items']][::-1]})
 
 
+def archive_presets(a, _mp=None):
+    """セットを2つ足して（長い名前も）、1つは出力してから両方アーカイブする（p1 が開く。アーカイブした時刻は決まった値＝写真が変わらないように）"""
+    pid = add_presets(a)
+    a.serve._api_export({'preset': pid})
+    for i, p in enumerate(a.serve.SETTINGS.presets(brief=True)[1:]):
+        a.serve.SETTINGS.archive_preset(p['id'], 1795000000 + i)
+
+
 def add_diff_sets(a, _mp=None):
     """難しさ違いのセットを3つ（着実・標準・チャレンジング・5曲ずつ）作る。着実のセットが開く"""
     return a.serve._api_presets_difficulty_set({'copyFrom': 'p1', 'levels': ['steady', 'standard', 'challenge'], 'size': 5})['ids']
@@ -94,6 +102,9 @@ SHOTS = [Shot(f'{s}_{w}', s, w, title=f'{TITLES[s]}（幅{w}）') for s in SCREE
          prep=lambda a, mp: (add_presets(a), a.open('recommend'))),
     Shot('recommend_addPreset_1280', 'recommend', 1280, full=False, title='プレイリスト: セットを足す小さな画面',
          prep=lambda a, mp: (a.click_sel('.presetTab.add'), a.until("!!document.querySelector('.modal')"))),
+    Shot('recommend_archiveDialog_1280', 'recommend', 1280, full=False, title='プレイリスト: アーカイブの小さな画面（しまったセットが2つ）',
+         prep=lambda a, mp: (archive_presets(a), a.open('recommend'), a.click_sel('.presetArc'),
+                             a.until("document.querySelectorAll('.arDlg .arItem').length===2"))),
     Shot('recommend_bsdir_1280', 'recommend', 1280, full=False, title='プレイリスト: 出力先を選ぶ小さな画面',
          prep=lambda a, mp: (bs_candidates(a, mp), a.click_sel('button', text='変える'),
                              a.until("document.querySelectorAll('.bsItem').length===2"))),

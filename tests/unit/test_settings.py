@@ -259,6 +259,84 @@ def test_reorder_presets(tmp_path):
     assert s.active_preset() == p3 and s.preset_ids() == [p3, p2]
 
 
+def test_archive_and_restore(tmp_path):
+    """アーカイブしたセットは presets()・preset_ids()・view()・update() に出ない（値・画像は残る）。戻すとタブの一番後ろに出る。
+    開いていたセットをアーカイブすると最初のセットを開く。使っているセットの最後の1つはアーカイブできない"""
+    s = Settings(str(tmp_path))
+    p2, p3 = s.add_preset('B'), s.add_preset('C')
+    s.update({'playlist_size': 7}, preset=p2)
+    s.set_cover(p2, b'\x89PNG data', 'png')
+    s.reorder_presets([p2, 'p1', p3])
+    s.update({'active_preset': p2})
+    s.archive_preset(p2, 1700000000)
+    assert s.preset_ids() == ['p1', p3] and s.active_preset() == 'p1'       # 開いていたセットなら並びの一番前を開く
+    assert [(p['id'], p['name'], p['archived']) for p in s.presets(brief=True, archived=True)] == [(p2, 'B', 1700000000)]
+    assert s.presets(archived=True)[0]['values']['playlist_size'] == 7      # 値は残る
+    assert s.cover_path(p2).endswith('p2.png')                              # 画像も残る
+    for bad in (lambda: s.view(p2), lambda: s.update({'playlist_size': 3}, preset=p2), lambda: s.update({'active_preset': p2}),
+                lambda: s.reset(['playlist_size'], preset=p2), lambda: s.archive_preset(p2, 1), lambda: s.add_preset('D', copy_from=p2)):
+        with pytest.raises(SettingsError) as e:
+            bad()
+        assert e.value.code == 'no-preset'
+    with pytest.raises(SettingsError) as e:                                 # アーカイブしたセットのファイル名とも重ならないように
+        s.update({'output_filename': 'blnext-p2.bplist'}, preset=p3)
+    assert e.value.code == 'duplicate-filename'
+    s.reorder_presets([p3, 'p1'])                                           # 並べ替えは使っているセットだけ（アーカイブは後ろのまま）
+    assert s.preset_ids() == [p3, 'p1']
+    with pytest.raises(SettingsError) as e:
+        s.reorder_presets([p3, 'p1', p2])
+    assert e.value.code == 'bad-request'
+    p4 = s.add_preset('D')
+    assert p4 == 'p4'                                                       # アーカイブしたセットの id は使わない
+    s.restore_preset(p2)
+    assert s.preset_ids() == [p3, 'p1', p4, p2] and s.presets(archived=True) == []   # 戻すとタブの一番後ろ
+    assert s.values(p2)['playlist_size'] == 7 and s.active_preset() == 'p1'           # 開くセットは変えない
+    with pytest.raises(SettingsError) as e:
+        s.restore_preset(p2)                                                # もう戻した
+    assert e.value.code == 'no-preset'
+    for pid in (p3, p4, p2):
+        s.archive_preset(pid, 1700000001)
+    with pytest.raises(SettingsError) as e:
+        s.archive_preset('p1', 1700000002)                                  # 使っているセットの最後の1つ
+    assert e.value.code == 'last-preset'
+    s.delete_preset(p3)                                                     # アーカイブしたセットは消せる（最後の1つでも）
+    assert [p['id'] for p in s.presets(brief=True, archived=True)] == [p4, p2]
+    s.delete_preset(p2)
+    assert not (tmp_path / 'covers' / 'p2.png').exists()
+
+
+def test_archive_limits(tmp_path):
+    """アーカイブは使っているセットの上限（10）とは別に数える（20 まで）。使っているセットが 10 なら戻せない"""
+    from core.settings import MAX_ARCHIVED, MAX_PRESETS
+    s = Settings(str(tmp_path))
+    for i in range(MAX_ARCHIVED):
+        s.archive_preset(s.add_preset('A%d' % i), 1700000000 + i)
+    assert len(s.preset_ids()) == 1 and len(s.presets(archived=True)) == MAX_ARCHIVED
+    p = s.add_preset('B')
+    with pytest.raises(SettingsError) as e:
+        s.archive_preset(p, 1)
+    assert e.value.code == 'too-many-archived'
+    for i in range(MAX_PRESETS - 2):
+        s.add_preset('C%d' % i)
+    first = s.presets(archived=True)[0]['id']
+    with pytest.raises(SettingsError) as e:
+        s.restore_preset(first)
+    assert e.value.code == 'too-many-presets'
+    assert len(Settings(str(tmp_path)).presets(archived=True)) == MAX_ARCHIVED   # 読み直しても落ちない
+
+
+def test_all_archived_file_keeps_one_set(tmp_path):
+    """手で書き換えて全部のセットをアーカイブにした設定ファイルでも、最初のセットを使っているセットとして読む"""
+    path = tmp_path / 'settings.json'
+    path.write_text(json.dumps({'presets': [{'id': 'p2', 'name': 'B', 'archived': 5}, {'id': 'p3', 'name': 'C', 'archived': 6}]}),
+                    encoding='utf-8')
+    s = Settings(str(tmp_path))
+    assert s.preset_ids() == ['p2'] and [p['id'] for p in s.presets(archived=True)] == ['p3'] and s.active_preset() == 'p2'
+    path.write_text(json.dumps({'presets': [{'id': 'p2', 'name': 'B', 'archived': 5}, {'id': 'p4', 'name': 'D', 'archived': 'x'},
+                                            {'id': 'p5', 'name': 'E', 'archived': True}]}), encoding='utf-8')
+    assert s.preset_ids() == ['p4', 'p5'] and [p['id'] for p in s.presets(archived=True)] == ['p2']   # 壊れた時刻は使っている扱い
+
+
 def test_too_many_presets(tmp_path):
     s = Settings(str(tmp_path))
     for i in range(9):

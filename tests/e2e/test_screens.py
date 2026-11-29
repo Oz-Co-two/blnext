@@ -26,6 +26,9 @@ STATES = [
     # セットが3つ（長い名前も）: おすすめのタブ・全部書き込むボタン、似ている人のタブ、設定のセットの部分、ホームの振り返りのタブ
     ('recommend', 'presets', lambda a: (add_presets(a), a.open('recommend'))),
     ('recommend', 'addPreset', lambda a: (a.click_sel('.presetTab.add'), a.until("!!document.querySelector('.modal')"))),
+    # アーカイブの小さな画面（アーカイブしたセットが2つ。長い名前・最後の出力の日も）。タブの並びの「アーカイブ」に数
+    ('recommend', 'archiveDialog', lambda a: (archive_presets(a), a.open('recommend'), a.click_sel('.presetArc'),
+                                              a.until("document.querySelectorAll('.arDlg .arItem').length===2"))),
     ('similar', 'presets', lambda a: (add_presets(a), a.open('similar'))),
     ('settings', 'presets', lambda a: (add_presets(a), a.open('settings'),
                                        a.js("document.getElementById('setPreset').scrollIntoView(); true"))),
@@ -202,6 +205,14 @@ def add_presets(a):
     return pid
 
 
+def archive_presets(a):
+    """セットを2つ足して（長い名前も）、1つは出力してから両方アーカイブする（p1 が開く）"""
+    pid = add_presets(a)
+    a.serve._api_export({'preset': pid})
+    for p in a.serve.SETTINGS.presets(brief=True)[1:]:
+        a.serve._api_presets_archive({'id': p['id']})
+
+
 def check(app, name):
     app.shot(OUT / 'screens' / f'{name}.png', full=True)
     issues = app.layout_issues()
@@ -243,7 +254,7 @@ def test_screen_large_text(ui, screen, width, zoom):
     check(ui, f'{screen}_x145_{width}')
 
 
-LARGE_STATES = ('settings-mapsCard', 'recommend-fewSimilar', 'recommend-reason', 'recommend-manual', 'recommend-openAll','recommend-tried', 'recommend-pending', 'recommend-starRange', 'recommend-presets', 'recommend-addPreset', 'recommend-bsdir', 'similar-pick', 'settings-presets',
+LARGE_STATES = ('settings-mapsCard', 'recommend-fewSimilar', 'recommend-reason', 'recommend-manual', 'recommend-openAll','recommend-tried', 'recommend-pending', 'recommend-starRange', 'recommend-presets', 'recommend-addPreset', 'recommend-archiveDialog', 'recommend-bsdir', 'similar-pick', 'settings-presets',
                 'home-presets', 'home-manyPassed', 'home-sinceExport', 'recommend-tabDrag', 'recommend-diffSets', 'recommend-custom', 'recommend-diffDialog', 'settings-diffSets',
                 'recommend-rebuildDialog', 'recommend-coverCustom', 'settings-coverDialog', 'home-setupPlayer', 'home-setupFetch', 'home-setupReady', 'home-setupStats', 'home-statsPrivate', 'home-statsDialog', 'recommend-statsWarn',
                 'settings-updatePrompt', 'settings-reportDialog')
@@ -269,7 +280,9 @@ def test_names_are_text(ui):
     """API から来た名前（HTML のタグに見える物も）は文字のまま出て、要素にならない"""
     ui.open('home')
     assert ui.js("[...document.querySelectorAll('#main td.name')].some(e=>e.textContent.includes('<img src=x'))")
-    assert ui.js("document.querySelectorAll('#main img:not(.songCover)').length") == 0   # 曲のカバー画像のほかに画像は無い
+    # 曲のカバー画像のほかの画像は、blnext の印のアイコン（スクリーンショット用。home.js の brand）だけ
+    assert ui.js("[...document.querySelectorAll('#main img:not(.songCover)')].map(i=>i.closest('.brandMark') ? i.getAttribute('src') : 'x')") == [
+        '/icons/app.svg'] * 2
     # 見えるまで読まない画像は、読む先が data-src にある
     assert ui.js("[...document.querySelectorAll('#main img.songCover')].every(i=>"
                  "/^[/]cover[/][0-9a-f]{40}[.]jpg$|^[/]icons[/]no-cover[.]svg$/.test("

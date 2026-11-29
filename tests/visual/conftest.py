@@ -3,7 +3,10 @@
 #  - 計算に使う「いまの時刻」を決まった値にする（自分の曲線は直近のスコアを重く扱うので、時刻が進むと総PPの小数などが変わる）
 #  - 画面ごとに、足したセット・設定・固定・外した曲・出力の記録を戻す。セットの id の番号も戻す（設定画面にファイル名として写る）
 # 結果のまとめ（review.png・report.html）は最後に作る（pytest_sessionfinish）
-import shutil, sys
+# 分けて流す時（tools/run_tests.py が BLN_SHARD を「i/n」にする）は、組ごとに別のフォルダ（_data_<i>）のデータを使い、撮る前に
+# 画面の文字の中のその場所を _data の場所に置き換える（test_visual.settle）。出力のフォルダを空にするのとまとめを作るのは
+# run_tests.py が全部の組の前と後に1回だけ行い（vislib.prepare_out・merge_parts）、組は自分の結果を results.part<i>.json に残す
+import os, shutil, sys
 from pathlib import Path
 
 import pytest
@@ -16,6 +19,8 @@ import vislib         # noqa: E402
 
 FIXED_NOW = 1760000000   # 計算に使う「いまの時刻」（2025-10-09）
 RESET_KEYS = ['playlist_size', 'played_ratio', 'neighbor_display', 'lang', 'modes', 'active_preset', 'ui_scale', 'stats_notice']
+SHARD = os.environ.get('BLN_SHARD')    # 分けて流す時の「i/n」（tools/run_tests.py）
+SHARD_NO = SHARD.split('/')[0] if SHARD else None
 
 
 class FixedClock:
@@ -39,8 +44,12 @@ def freeze_clock():
 @pytest.fixture(scope='session')
 def app():
     import fixture_data
-    vislib.prepare_out()
-    data = vislib.OUT / '_data'
+    if SHARD:
+        vislib.RESULTS.clear()   # 出力のフォルダは run_tests.py が全部の組の前に空にした（ここで消すとほかの組の画像を消す）
+    else:
+        vislib.prepare_out()
+    canon = vislib.OUT / '_data'
+    data = canon if not SHARD else vislib.OUT / ('_data_' + SHARD_NO)
     shutil.rmtree(data, ignore_errors=True)
     data.mkdir(parents=True)
     freeze_clock()   # 作り物のデータを作る途中の推定（前回の出力に記録する推定精度。ホームに出る）も同じ時刻で
@@ -48,6 +57,7 @@ def app():
     a = App(width=1280, height=900, data_dir=data)
     a.start()
     a.self_id = a.serve.SETTINGS.get('player_id')
+    a.path_alias = (str(data), str(canon)) if data != canon else None   # 撮る前に画面の場所の文字を置き換える（test_visual.settle）
     freeze_clock()
     st = a.serve.STORE
     a.base_rows = {'run': st.q1('SELECT COALESCE(MAX(run_id),0) AS n FROM recommendation_runs')['n'],
@@ -60,6 +70,11 @@ def reset(a):
     """撮る前に、作り物のデータを作った直後の状態に戻す"""
     from core.settings import _presets_of
     s, st = a.serve.SETTINGS, a.serve.STORE
+    for p in s.presets(brief=True, archived=True):   # アーカイブしたセット（p1 なら戻す）
+        if p['id'] == 'p1':
+            s.restore_preset('p1')
+        else:
+            s.delete_preset(p['id'])
     for pid in [p for p in s.preset_ids() if p != 'p1']:   # 並べ替えて p1 が先頭でないこともある
         s.delete_preset(pid)
     s.reset(RESET_KEYS, preset='p1')
@@ -93,4 +108,7 @@ def vis(app):
 
 
 def pytest_sessionfinish(session, exitstatus):
-    vislib.write_report()
+    if SHARD:
+        vislib.save_part(SHARD_NO)   # まとめは run_tests.py が全部の組の後に作る（merge_parts）
+    else:
+        vislib.write_report()

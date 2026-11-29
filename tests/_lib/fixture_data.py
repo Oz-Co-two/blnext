@@ -1,12 +1,12 @@
 """画面のテスト用のデータフォルダ（config/ と data/blnext.db）を作る。作り物の BeatLeader（fakebl.py）から取得して作るので、
 本物の取得と同じ形の DB になる。崩れ・安全の確かめのため、とても長い名前・日本語・絵文字・HTML のタグに見える名前を混ぜる。
-前回の出力の振り返りが出る状態（出力 → 1曲伸ばす → もう一度取得）まで作る。
+前回の出力の振り返りが出る状態（出力 → 1曲伸ばす・リストの外の1曲を初めてクリアする → もう一度取得）まで作る。
 自己ベストのリプレイの頭（JD）も読んでおく。ただし1曲だけはリプレイの URL を消し、「次の更新の後に出ます」の表示にする
 （返り値の no_replay。最後の取得の後のおすすめに入るプレイ済みの曲の最初の1曲）。
 おすすめに入る未プレイの曲の1曲には、クリアできなかった挑戦の記録（失敗・やり直し・途中でやめた・練習）を付け、「未クリア」の
 表示にする（返り値の tried）。
 
-  build(data_dir) → {'self_id', 'beat_saber', 'no_replay', 'tried'}   （数秒もかからない。tests/e2e/conftest.py と tools/cdp.py が使う）
+  build(data_dir) → {'self_id', 'beat_saber', 'no_replay', 'tried', 'first_clear'}   （数秒もかからない。tests/e2e/conftest.py と tools/cdp.py が使う）
 """
 import os, time
 
@@ -57,6 +57,11 @@ def build(data_dir, n_players=60, self_rank=30, n_maps=120):
         played = [c['leaderboard_id'] for c in res['items'] if c['kind'] == 'played']
         if played:
             fake.my_scores[played[0]] = {'acc': 0.995, 'time': int(time.time()) - 50}
+        # リストの外の曲を1曲、初めてクリアする（返り値の first_clear。ホームの「自分が伸ばした曲」の初クリア・「ほか」）。
+        # 前回の出力にも自分のスコアにも無い曲で、1回目の取得より後のプレイ（それより前の日時は昔のプレイとして出さない＝views._improved_since）
+        listed = {c['leaderboard_id'] for c in res['items']}
+        first_clear = next(lb for lb, _, _ in fake.maps if lb not in fake.my_scores and lb not in listed)
+        fake.my_scores[first_clear] = {'acc': 0.93, 'time': int(st.meta('last_run_at')) + 1}
         fake.players[self_rank - 1]['pp'] += 1   # 誰かの順位を動かす（「前回から」の表示）
         ref.run_sync()
         # リプレイの URL を消す1曲（返り値の no_replay）: 最後の取得の後のおすすめ（画面で開いているセット）に入るプレイ済みの
@@ -92,4 +97,4 @@ def build(data_dir, n_players=60, self_rank=30, n_maps=120):
     finally:
         bhttp.GLOBAL_INTERVAL, bhttp.PLAYERS_INTERVAL = old
         st.close()
-    return {'self_id': fake.self_id, 'beat_saber': bs, 'no_replay': no_replay, 'tried': tried}
+    return {'self_id': fake.self_id, 'beat_saber': bs, 'no_replay': no_replay, 'tried': tried, 'first_clear': first_clear}

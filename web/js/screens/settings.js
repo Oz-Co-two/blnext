@@ -10,7 +10,7 @@ import { h } from '../util.js';
 import { toast, reload } from '../main.js';
 import * as refresh from '../refresh.js';
 import { choose as chooseBsDir } from '../bsdir.js';
-import { P, tabs as presetTabs, presetErr, difficultyControl, levelOf, levelName } from '../presets.js';
+import { P, tabs as presetTabs, presetErr, difficultyControl, levelOf, levelName, archive, archiveErr } from '../presets.js';
 import * as scale from '../scale.js';
 import { coverButton } from '../cover.js';
 import * as update from '../update.js';
@@ -149,6 +149,7 @@ export async function render(main, ctx){
   S = r;
   P.list = r.presets.map(p => ({id: p.id, name: p.name, cover: p.cover}));
   P.active = r.preset;
+  P.archived = r.archivedCount || 0;
   if(r.difficulty) P.diff = r.difficulty;
   const preset = r.presets.find(p => p.id === r.preset);
   const common = h('section', {class: 'setPart common', id: 'setCommon'},
@@ -438,6 +439,15 @@ function presetCard(p){
         toast(t('set.copied', 'セットを複製しました'), 'ok');
         redraw('setPreset');
       }}, t('set.copy', 'このセットを複製')),
+      h('button', {class: 'small presetArchive', disabled: S.presets.length <= 1,
+        title: S.presets.length <= 1 ? t('set.archiveLast', 'ほかに使っているセットが無いので、アーカイブできません')
+          : t('set.archiveTip', '使わない間しまっておきます（条件・画像・リストは残り、上のタブの「アーカイブ」から戻せます。しまっている間は、ほかのセットのリストに影響しません）'),
+        onclick: async () => {
+          const r = await archive(p.id);
+          if(!r.ok){ toast(archiveErr(r.error), 'err'); return; }
+          toast(tf('ps.arPutDone', '「{name}」をアーカイブしました。タブの「アーカイブ」から戻せます', {name: p.name}), 'ok');
+          redraw('setPreset');
+        }}, t('set.archive', 'このセットをアーカイブ')),
       del));
 }
 

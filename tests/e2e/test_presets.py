@@ -108,6 +108,78 @@ def test_settings_copy_and_delete_preset(ui):
     assert ui.serve.SETTINGS.preset_ids() == ['p1']
 
 
+ARC_N = "document.querySelector('.presetArc .archN')?.innerText"
+ARC_ITEMS = "[...document.querySelectorAll('.arDlg .arItem .arName')].map(e=>e.innerText)"
+
+
+def test_archive_and_restore_from_tabs(ui):
+    """タブの並びの「アーカイブ」から、開いているセットをしまう → タブから消えて最初のセットが開く → 戻すとタブの一番後ろに出て開く"""
+    pid = ui.serve.SETTINGS.add_preset('ワンセイバー', copy_from='p1')
+    ui.serve.SETTINGS.update({'active_preset': pid})
+    ui.open('recommend')
+    assert ui.js(TABS) == ['スタンダード', 'ワンセイバー'] and ui.js(ARC_N) is None   # まだ何もしまっていない（数は出さない）
+    ui.click_sel('.presetArc')
+    ui.until("!!document.querySelector('.arDlg .arEmpty')", what='アーカイブの小さな画面（空）')
+    ui.click_sel('.arDlg .arPut')
+    ui.until(f"!document.querySelector('.arDlg') && {ACTIVE}==='スタンダード' && {TABS}.length===1", what='しまうとタブから消える')
+    assert ui.js(ARC_N) == '1' and 'アーカイブしました' in ui.js(TOAST)
+    assert [p['id'] for p in ui.serve.SETTINGS.presets(brief=True, archived=True)] == [pid]
+    assert not ui.js("[...document.querySelectorAll('.presetExtra button')].some(b=>b.innerText==='全部のセットを書き込む')")   # 1つだけになった
+    # 使っているセットが1つなら、しまうボタンは押せない
+    ui.click_sel('.presetArc')
+    ui.until(f"{ARC_ITEMS}.length===1", what='しまったセットの一覧')
+    assert ui.js("document.querySelector('.arDlg .arPut').disabled")
+    assert 'アーカイブ' in ui.js("document.querySelector('.arDlg .arItem').innerText")
+    ui.click_sel('.arDlg .arBack')
+    ui.until(f"!document.querySelector('.arDlg') && {ACTIVE}==='ワンセイバー' && {TABS}.join()==='スタンダード,ワンセイバー'", what='戻すと開く')
+    assert ui.js(ARC_N) is None and ui.serve.SETTINGS.presets(archived=True) == []
+
+
+def test_archive_dialog_delete_and_escape(ui):
+    """しまったセットは小さな画面で消せる（2回押して）。消しても画面は開いたまま。Esc で閉じる"""
+    a = ui.serve.SETTINGS.add_preset('A', copy_from='p1')
+    b = ui.serve.SETTINGS.add_preset('B', copy_from='p1')
+    ui.serve.SETTINGS.archive_preset(a, 1700000000)
+    ui.serve.SETTINGS.archive_preset(b, 1700000100)
+    ui.open('recommend')
+    assert ui.js(ARC_N) == '2'
+    ui.click_sel('.presetArc')
+    ui.until(f"{ARC_ITEMS}.join()==='B,A'", what='新しくしまった順')
+    ui.click_sel('.arDlg .arItem[data-preset="%s"] .arDel' % b)
+    assert ui.js("document.querySelector('.arDlg .arItem[data-preset=\"%s\"] .arDel').innerText" % b).startswith('もう一度')
+    ui.click_sel('.arDlg .arItem[data-preset="%s"] .arDel' % b)
+    ui.until(f"{ARC_ITEMS}.join()==='A' && document.querySelector('.arDlg .arHead').innerText.includes('（1）')", what='消すと一覧から消える')
+    assert ui.js(ARC_N) == '1' and [p['id'] for p in ui.serve.SETTINGS.presets(brief=True, archived=True)] == [a]
+    ui.key('Escape')
+    ui.until("!document.querySelector('.arDlg')", what='Esc で閉じる')
+
+
+def test_archive_restore_when_full(ui):
+    """使っているセットが10個ある時は戻せない（知らせを出して、小さな画面は開いたまま）"""
+    a = ui.serve.SETTINGS.add_preset('A', copy_from='p1')
+    ui.serve.SETTINGS.archive_preset(a, 1700000000)
+    for i in range(9):
+        ui.serve.SETTINGS.add_preset('S%d' % i)
+    ui.open('recommend')
+    ui.click_sel('.presetArc')
+    ui.until(f"{ARC_ITEMS}.length===1")
+    ui.click_sel('.arDlg .arBack')
+    ui.until("document.querySelector('.arDlg .err').innerText.includes('10個あるので戻せません')", what='上限の知らせ')
+    assert [p['id'] for p in ui.serve.SETTINGS.presets(brief=True, archived=True)] == [a]
+
+
+def test_settings_archive_button(ui):
+    """設定画面の「このセットをアーカイブ」（使っているセットが1つなら押せない）"""
+    ui.open('settings')
+    assert ui.js("document.querySelector('.presetActs .presetArchive').disabled")
+    pid = ui.serve.SETTINGS.add_preset('B', copy_from='p1')
+    ui.serve.SETTINGS.update({'active_preset': pid})
+    ui.open('settings')
+    ui.click_sel('.presetActs .presetArchive')
+    ui.until(f"{TABS}.length===1 && {ACTIVE}==='スタンダード' && {ARC_N}==='1'", what='しまうと最初のセットの設定が開く')
+    assert [p['id'] for p in ui.serve.SETTINGS.presets(brief=True, archived=True)] == [pid]
+
+
 def test_cover_upload(ui, tmp_path):
     # 選んだ画像は画面で正方形に切り抜いて 512 までに縮め、中身だけを送る
     f = tmp_path / 'wide.png'

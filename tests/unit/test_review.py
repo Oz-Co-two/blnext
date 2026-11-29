@@ -177,6 +177,96 @@ def test_result_columns_and_total_pp(res):
     assert r['played'] == 4 and r['checked'] is True and r['counts'] == {'improved': 1, 'firstClear': 1, 'played': 2, 'notPlayed': 1}
 
 
+def _at(days_ago, hour=12):
+    """days_ago 日前の hour 時（この PC の時刻。日の区切りをまたがないように時刻を決める）"""
+    lt = time.localtime(time.time() - days_ago * 86400)
+    return int(time.mktime(lt[:3] + (hour, 0, 0, 0, 0, -1)))
+
+
+def _pb(s, lid, acc, pp, ts):
+    """自己ベストを出した（scores と score_history に）"""
+    s.upsert('scores', {'player_id': PID, 'leaderboard_id': lid, 'acc': acc, 'pp': pp, 'timeset': ts, 'last_try_time': ts},
+             ['player_id', 'leaderboard_id'])
+    s.conn.execute('INSERT INTO score_history(leaderboard_id, acc, pp, timeset, recorded_at) VALUES(?,?,?,?,?)', (lid, acc, pp, ts, ts))
+
+
+def _store_for_days(tmp_path, lids, start):
+    s = Store(str(tmp_path / 'db.sqlite'))
+    old = _at(30)
+    with s.tx():
+        for lid in lids:
+            s.upsert('leaderboards', {'leaderboard_id': lid, 'song_name': 'Song ' + lid, 'difficulty': 'Expert', 'stars': 6.0, 'status': 3},
+                     ['leaderboard_id'])
+        for lid, acc, pp in start:
+            _pb(s, lid, acc, pp, old)
+    return s
+
+
+def _export_at(s, lids, at):
+    model = SimpleNamespace(my_scores={r['leaderboard_id']: r for r in s.q('SELECT * FROM scores WHERE player_id=?', (PID,))})
+    items = [{'leaderboard_id': lid, 'kind': 'played' if lid in model.my_scores else 'unplayed', 'est_acc': 0.9, 'est_pp': 200.0,
+              'gain': 1.0, 'clear': None, 'rank_up': 0, 'confidence': 1.0} for lid in lids]
+    review.record_export(s, model, items, [], {}, 'x.bplist', at, preset='p1')
+
+
+def test_total_pp_of_last_day(tmp_path):
+    # 出力の後に何日かに分けて伸ばした時、総PP は「出力から」（全部の日の合計）と「最後に伸ばした日の分」（その日の始めの並びから）に
+    # 分ける。2026-11-18 に、出力の後に同じ曲を2回（別の日に）伸ばし、ホームの総PP が BeatLeader のその日の増えより大きく見えた
+    from core.estimate.clear import day_key
+    s = _store_for_days(tmp_path, ('L1', 'L2', 'L3', 'L4'), (('L1', 0.95, 300.0), ('L2', 0.90, 200.0), ('L3', 0.89, 100.0)))
+    _export_at(s, ['L2', 'L3', 'L4'], _at(5))
+    with s.tx():
+        _pb(s, 'L2', 0.92, 250.0, _at(3))        # 出力の2日後
+        _pb(s, 'L2', 0.94, 280.0, _at(1, 13))    # 最後の日に同じ曲をもう一度
+        _pb(s, 'L3', 0.91, 150.0, _at(1, 14))    # 最後の日にほかの曲も
+    review.update(s, PID, _at(1, 15))
+    r = review.last(s, PID)['runs'][0]
+    by = {x['id']: x for x in r['items']}
+    base, mid = [300, 200, 100], [300, 250, 100]   # 出力の時・最後の日の始めの並び
+    assert by['L2']['contrib'] == pytest.approx(brute([300, 280, 100]) - brute(base))
+    assert by['L2']['dayContrib'] == pytest.approx(brute([300, 280, 100]) - brute(mid))
+    assert by['L3']['dayContrib'] == pytest.approx(brute([300, 250, 150]) - brute(mid))
+    assert by['L4']['status'] == 'notPlayed' and by['L4']['dayContrib'] is None
+    assert r['day'] == day_key(_at(1))
+    assert r['dayGain'] == pytest.approx(brute([300, 280, 150]) - brute(mid))
+    assert r['gain'] == pytest.approx(brute([300, 280, 150]) - brute(base)) and r['gain'] > r['dayGain']
+    # 最後の日より前にだけ伸ばした曲は、その日の分が無い（—）
+    with s.tx():
+        s.conn.execute("UPDATE scores SET timeset=? WHERE leaderboard_id='L3'", (_at(2),))
+        s.conn.execute("UPDATE score_history SET timeset=? WHERE leaderboard_id='L3' AND acc=0.91", (_at(2),))
+    review.update(s, PID, _at(1, 15))
+    r = review.last(s, PID)['runs'][0]
+    by = {x['id']: x for x in r['items']}
+    assert by['L3']['status'] == 'improved' and by['L3']['dayContrib'] is None and by['L2']['dayContrib'] is not None
+    s.close()
+
+
+def test_last_day_from_export_when_exported_that_day(tmp_path):
+    # 出力がその日の途中なら、その日の分は出力の時の並びから（出力の前に同じ日に伸ばした分は入れない＝出力からの分を超えない）
+    s = _store_for_days(tmp_path, ('L1', 'L2'), (('L1', 0.95, 300.0), ('L2', 0.90, 200.0)))
+    with s.tx():
+        _pb(s, 'L2', 0.91, 230.0, _at(2, 8))     # 出力の前（同じ日の朝）
+    _export_at(s, ['L2'], _at(2, 10))
+    with s.tx():
+        _pb(s, 'L2', 0.93, 260.0, _at(2, 12))
+    review.update(s, PID, _at(2, 13))
+    r = review.last(s, PID)['runs'][0]
+    x = r['items'][0]
+    assert x['contrib'] == pytest.approx(brute([300, 260]) - brute([300, 230]))
+    assert x['dayContrib'] == pytest.approx(x['contrib']) and r['dayGain'] == pytest.approx(r['gain'])
+    s.close()
+
+
+def test_no_last_day_without_new_best(res):
+    # 新しい自己ベストが無い回（まだ取得していない・伸ばせなかった）は、その日の分が無い
+    s, run = res
+    model = SimpleNamespace(my_scores={})
+    review.record_export(s, model, [{'leaderboard_id': 'L6', 'kind': 'unplayed', 'est_acc': 0.9, 'est_pp': 100.0, 'gain': 1.5,
+                                     'clear': 0.5, 'rank_up': 0, 'confidence': 1.0}], [], {}, 'y.bplist', T + 20000, preset='p2')
+    p2 = review.last(s, PID, ['p2'])['runs'][0]
+    assert p2['day'] is None and p2['dayGain'] is None and p2['items'][0]['dayContrib'] is None
+
+
 def test_expected_without_clear_record(res):
     # クリアの見込みを残す前の版の記録（reason に clear が無い）は、出した時の見込みを Σ 見込みで出し、expectedClear が False
     s, run = res

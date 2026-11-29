@@ -226,6 +226,24 @@ def test_head(server):
     c.close()
 
 
+def test_fonts_are_revalidated_not_resent(server):
+    # フォントは覚えさせて、変わっていなければ 304（中身を送らない）。ほかは今までどおり覚えさせない
+    c = http.client.HTTPConnection('127.0.0.1', server, timeout=10)
+    c.request('GET', '/fonts/MPLUSRounded1c-Bold.ttf')
+    r = c.getresponse()
+    body = r.read()
+    assert r.status == 200 and len(body) > 1000000
+    assert r.getheader('Cache-Control') == 'no-cache' and r.getheader('Last-Modified')
+    c.request('GET', '/fonts/MPLUSRounded1c-Bold.ttf', headers={'If-Modified-Since': r.getheader('Last-Modified')})
+    r2 = c.getresponse()
+    assert r2.status == 304 and r2.read() == b''
+    c.request('GET', '/index.html', headers={'X-BLN-Token': serve.SESSION_TOKEN})   # 同じ接続を使い回せる（304 の後も）
+    r3 = c.getresponse()
+    r3.read()
+    assert r3.status == 200 and 'no-store' in r3.getheader('Cache-Control')
+    c.close()
+
+
 @pytest.mark.parametrize('path', ['/js/C:/Windows/win.ini', '/%5C%5Cserver%5Cshare%5Cx', '/js/boot.js::$DATA',
                                   '/js/%2e%2e/%2e%2e/serve.py'])
 def test_no_escape_windows_paths(server, path):

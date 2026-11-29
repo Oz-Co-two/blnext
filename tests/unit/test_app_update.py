@@ -123,6 +123,8 @@ def wait_job(u, until=('ready', 'error', 'cancel'), timeout=20):
 
 def test_vtuple():
     assert au.vtuple('v0.10.2') == (0, 10, 2) and au.vtuple('0.1.0') is None and au.vtuple('v1.2') is None and au.vtuple(None) is None
+    # 文字でなく数で比べる（文字のままだと 'v1.0.10' < 'v1.0.9'）
+    assert au.vtuple('v1.0.3') < au.vtuple('v1.1.0') and au.vtuple('v1.0.9') < au.vtuple('v1.0.10') < au.vtuple('v1.1.0')
 
 
 # ---- update.json の検査 ----
@@ -159,6 +161,21 @@ def test_check_newer_and_notes(dist, tmp_path, app_dir):
     r = updater(app_dir).check()
     assert r['newer'] and r['current'] == 'v0.1.0' and r['latest'] == 'v0.3.0' and r['auto'] == 'ok'
     assert [n['version'] for n in r['notes']] == ['v0.3.0', 'v0.2.0']   # 今の版より新しい分だけ・新しい順
+
+
+def test_check_and_download_minor_bump(dist, tmp_path):
+    # 2つ目の数を上げて3つ目を 0 に戻した版（v1.0.3 → v1.1.0）も新しい版として知らせ、そのまま更新できる
+    d = tmp_path / 'app-old'
+    make_app(d, 'v1.0.3')
+    notes = [{'version': v, 'ja': [v], 'en': []} for v in ('v1.1.0', 'v1.0.3', 'v1.0.2')]
+    publish(dist, tmp_path, 'v1.1.0', notes=notes)
+    u = updater(d)
+    r = u.check()
+    assert r['newer'] and r['current'] == 'v1.0.3' and r['latest'] == 'v1.1.0'
+    assert [n['version'] for n in r['notes']] == ['v1.1.0']   # 今の版より新しい分だけ
+    u.start_download()
+    assert wait_job(u)['state'] == 'ready'
+    assert au.read_app_version(str(d / '_update' / 'new' / au.ZIP_TOP / '_internal')) == 'v1.1.0'
 
 
 def test_check_same_version(dist, tmp_path, app_dir):
@@ -458,6 +475,9 @@ def test_api_check_skipped(server, monkeypatch, tmp_path):
     assert call(server, 'update/check')['skipped'] is True          # 「更新しない」を選んだ版は起動時に出さない
     monkeypatch.setattr(serve, 'UPDATER', FakeUpdater('v0.3.1'))
     assert call(server, 'update/check')['skipped'] is False         # それより新しい版は出す
+    assert call(server, 'settings/save', {'changes': {'update_skip': 'v0.3.9'}})['ok']
+    monkeypatch.setattr(serve, 'UPDATER', FakeUpdater('v0.3.10'))
+    assert call(server, 'update/check')['skipped'] is False         # 数で比べる（文字だと v0.3.10 が v0.3.9 より前になる）
     assert call(server, 'settings/save', {'changes': {'update_skip': '../x'}})['error'] == 'bad-value'
 
 
@@ -532,7 +552,19 @@ def test_replace_items_ship_with_the_repo():
         assert n in spec and (ROOT / n).is_file()
 
 
+def test_make_release_stops_on_empty_top_version(release):
+    # 公開した後に版を上げて、まだ1行も書いていない版のままでは公開しない（更新の知らせが空になる）
+    (release / 'CHANGELOG.md').write_text('## v0.3.0\n\n## v0.2.0\n\n- **前の機能**\n', encoding='utf-8')
+    with pytest.raises(SystemExit):
+        make_release.main()
+
+
 def test_real_changelog_is_valid():
+    # 先頭は今の版。公開した後に版を上げてから開発するので、まだ改修の無い間は先頭の版の行が空でよい
+    # （空のまま公開しようとすると make_release が止まる＝上のテスト）。前の版は全部に見出しがある
     ver = au.read_app_version(str(ROOT))
-    notes = make_release.build_notes(ver)
-    assert notes[0]['version'] == ver and notes[0]['ja']
+    log = make_release.parse_changelog(make_release.CHANGELOG)
+    assert log[0][0] == ver
+    assert all(heads for v, heads in log[1:])
+    if log[0][1]:
+        assert make_release.build_notes(ver)[0]['ja'] == log[0][1]

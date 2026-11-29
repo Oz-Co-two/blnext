@@ -72,6 +72,17 @@ def test_improvement_is_recorded(tmp_path):
     imp = views.home(st, s)['improved']
     assert len(imp) == 1 and imp[0]['leaderboard_id'] == 'LB003' and imp[0]['acc'] == 0.99
     assert st.q1("SELECT COUNT(*) AS n FROM score_history WHERE leaderboard_id='LB003'")['n'] == 2
+    # ホームに出す曲の情報（★・モード・譜面の難しさ・伸ばしたプレイの日時・前の自己ベストの日時・ミス・モディファイア・挑戦の回数）
+    x, lb = imp[0], st.q1("SELECT stars, pass_rating, mode FROM leaderboards WHERE leaderboard_id='LB003'")
+    assert (x['stars'], x['passRating'], x['mode'], x['ranked']) == (lb['stars'], lb['pass_rating'], 'Standard', True)
+    old = st.q1("SELECT MIN(timeset) AS t FROM score_history WHERE leaderboard_id='LB003'")['t']
+    assert (x['timeset'], x['old_timeset']) == (1695000000, old) and old < 1695000000
+    assert (x['fc'], x['miss'], x['mods'], x['playCount']) == (False, 1, None, 3)
+    # 今の自己ベストが、伸ばした時の後にまた変わっていたら（日時が違う）、プレイの詳しい値は出さない
+    with st.tx():
+        st.conn.execute("UPDATE scores SET timeset=timeset+1 WHERE leaderboard_id='LB003' AND player_id=?", (fake.self_id,))
+    x = views.home(st, s)['improved'][0]
+    assert (x['fc'], x['miss'], x['mods']) == (None, None, None) and x['stars'] == lb['stars']
 
 
 def ranked_pps(st, pid):
@@ -151,19 +162,134 @@ def test_changes_without_any_change(tmp_path):
     assert h['prevAt'] == runs[-2] and h['improved'] == [] and h['passed'] == [] and h['passedBy'] == []
 
 
-def test_new_play_is_not_improved_but_counts_as_change(tmp_path):
-    # 初めて遊んだ曲は「伸ばした曲」に出さないが、自分の PP が変わったので比べる時点はさかのぼらない
+def test_first_clear_is_shown(tmp_path):
+    # 初クリア（前の取得の時点で自己ベストの記録が無かった曲）も「自分が伸ばした曲」に出し、総PP の増えにも入れる（2026-11-29 の利用者の要望）。
+    # プレイリストの曲（そのプレイの時点で、セットの一番新しい出力に入っていた曲）には lists にセットが入る
+    from types import SimpleNamespace
+    from core import review
+    fake = FakeBL()
+    st, s, r = make(tmp_path, fake)
+    r.run_sync()
+    t = int(st.meta('last_run_at'))
+    before = ranked_pps(st, fake.self_id)
+    new = next(lb for lb, _, _ in fake.maps if lb not in fake.my_scores)
+    item = {'leaderboard_id': 'LB003', 'kind': 'played', 'est_acc': 0.95, 'est_pp': 1.0, 'gain': 1.0, 'rank_up': 0, 'confidence': 1.0}
+    review.record_export(st, SimpleNamespace(my_scores={}), [item], [], {}, 'x.bplist', t)   # LB003 だけのリストを出力した
+    fake.my_scores['LB003'] = {'acc': 0.99, 'time': t + 1}
+    fake.my_scores[new] = {'acc': 0.95, 'time': t + 2}       # リストの外の曲を初めてクリア
+    r.run_sync()
+    h = views.home(st, s)
+    assert h['prevAt'] == t and [x['leaderboard_id'] for x in h['improved']] == [new, 'LB003']   # 新しい順
+    by = {x['leaderboard_id']: x for x in h['improved']}
+    x = by[new]
+    assert x['firstClear'] and (x['old_acc'], x['old_pp'], x['old_timeset']) == (None, None, None)
+    assert x['acc'] == 0.95 and x['ranked'] and x['pp'] > 0 and 0 < x['gain'] <= x['pp'] + 1e-9
+    assert not by['LB003']['firstClear'] and by['LB003']['old_acc'] is not None
+    # 見出しの総PP の増えは初クリアの分も入れた、前後の自己ベストの並びの差
+    assert h['improvedGain'] == pytest.approx(review.total(ranked_pps(st, fake.self_id)) - review.total(before), abs=1e-6)
+    assert h['improvedGain'] > by['LB003']['gain']
+    assert by['LB003']['lists'] == [{'preset': 'p1', 'name': s.presets(brief=True)[0]['name']}] and by[new]['lists'] == []
+
+
+def test_old_play_is_not_first_clear(tmp_path):
+    # 前の取得の後に初めて取れた自己ベストでも、プレイがその取得より前の物（新しくランクに入った譜面の昔のスコア・全部の取り直しで
+    # 初めて取れたスコアなど）は初クリアに出さない。自分の PP が変わったので、比べる時点はさかのぼらない。
+    # その後にその曲を伸ばせば、昔のプレイからの「伸ばした曲」（初クリアではない）
     fake = FakeBL()
     st, s, r = make(tmp_path, fake)
     r.run_sync()
     first = views.home(st, s)['dataAt']
     new = next(lb for lb, _, _ in fake.maps if lb not in fake.my_scores)
-    fake.my_scores[new] = {'acc': 0.95, 'time': 1695000000}
+    fake.my_scores[new] = {'acc': 0.95, 'time': 1695000000}   # 1回目の取得より前の日時
     fake.players[14]['pp'] += 5
     r.run_sync()
     r.run_sync()
     h = views.home(st, s)
     assert h['prevAt'] == first and h['improved'] == []
+    t = int(st.meta('last_run_at'))
+    fake.my_scores[new] = {'acc': 0.97, 'time': t + 1}
+    r.run_sync()
+    (x,) = views.home(st, s)['improved']
+    assert x['leaderboard_id'] == new and not x['firstClear'] and (x['old_acc'], x['old_timeset']) == (0.95, 1695000000)
+
+
+T0 = 1_000_000   # 比べる取得の回（下の2つのテスト）
+
+
+def _history(tmp_path, recs):
+    """自己ベストの記録を DB に直接入れる。recs は [(譜面, 精度, PP, プレイの日時, 記録した取得の回, モディファイア)] を譜面ごとに古い順。
+    今の自己ベスト（scores）は譜面ごとに一番新しい記録。譜面にレーティングが無いので、PP は記録の値のまま（review.fixer）"""
+    st = Store(str(tmp_path / 'h.sqlite'))
+    with st.tx():
+        for lid, acc, pp, ts, rec, mods in recs:
+            st.upsert('leaderboards', {'leaderboard_id': lid, 'song_name': 'Song ' + lid, 'status': 3, 'stars': 6.0}, ['leaderboard_id'])
+            st.conn.execute('INSERT INTO score_history(leaderboard_id, acc, pp, timeset, recorded_at) VALUES(?,?,?,?,?)', (lid, acc, pp, ts, rec))
+            st.upsert('scores', {'player_id': 'me', 'leaderboard_id': lid, 'acc': acc, 'pp': pp, 'timeset': ts, 'modifiers': mods},
+                      ['player_id', 'leaderboard_id'])
+    return st
+
+
+def test_improved_since_kinds(tmp_path):
+    # 伸ばした曲（前の取得の時点で記録があった）・初クリア（無かった）・昔のプレイ（前の取得の後に初めて記録したが、プレイはその前）の分け方。
+    # NF のスコアも自己ベストに数える（review.py の初クリアの決め方と同じ）
+    from core import review
+    t = T0
+    st = _history(tmp_path, [
+        ('L1', 0.90, 100, t - 500, t - 400, ''), ('L1', 0.92, 110, t + 500, t + 1000, ''),    # 伸ばした
+        ('L2', 0.85, 80, t + 600, t + 1000, ''),                                                # 初クリア
+        ('L3', 0.88, 90, t - 600, t + 1000, ''),                                                # 昔のプレイ（新しくランクに入った譜面など）: 出さない
+        ('L4', 0.80, 70, t - 700, t + 1000, ''), ('L4', 0.83, 75, t + 700, t + 1000, ''),      # 昔のプレイを初めて取った同じ回に伸ばした: 伸ばした
+        ('L5', 0.70, 0, t - 800, t - 400, 'NF'), ('L5', 0.86, 85, t + 800, t + 1000, ''),     # NF の自己ベストしか無かった曲: 伸ばした
+        ('L6', 0.75, 0, t + 900, t + 1000, 'NF'),                                               # 初めての自己ベストが NF: 初クリア（PP は 0）
+        ('L7', 0.90, 95, t - 900, t - 400, ''), ('L7', 0.91, 96, t - 50, t + 1000, ''),        # 前の取得で取りこぼした直前のプレイ: 今までどおり
+    ])
+    out, total = views._improved_since(st, t, 'me')
+    assert [x['leaderboard_id'] for x in out] == ['L6', 'L5', 'L4', 'L2', 'L1', 'L7']   # 新しい順。L3 は出さない
+    by = {x['leaderboard_id']: x for x in out}
+    assert {k for k, x in by.items() if x['firstClear']} == {'L2', 'L6'}
+    assert (by['L2']['acc'], by['L2']['old_acc'], by['L2']['old_pp'], by['L2']['old_timeset']) == (0.85, None, None, None)
+    assert (by['L4']['old_acc'], by['L4']['old_timeset']) == (0.80, t - 700)
+    assert (by['L1']['old_acc'], by['L5']['old_acc'], by['L7']['old_acc']) == (0.90, 0.70, 0.90)
+    # 総PP: 前の取得の時点の並び（昔のプレイの L3 も入る）に新しい自己ベストを入れた差。初クリアは並びに足すだけ
+    base = {'L1': 100, 'L3': 90, 'L4': 70, 'L5': 0, 'L7': 95}
+    new = {'L1': 110, 'L2': 80, 'L4': 75, 'L5': 85, 'L6': 0, 'L7': 96}
+    assert total == pytest.approx(review.total({**base, **new}) - review.total(base))
+    for lid, pp in new.items():
+        assert by[lid]['pp'] == pp and by[lid]['gain'] == pytest.approx(review.total({**base, lid: pp}) - review.total(base)), lid
+    assert by['L2']['gain'] > 0 and by['L6']['gain'] == 0
+
+
+def test_improved_in_lists(tmp_path):
+    # プレイリストの印（views._in_lists）: そのプレイの時点で、各セットの一番新しい出力に入っていた曲。前の回にだけ入っていた曲・
+    # プレイの後に出力した回は数えない。アーカイブしたセット・消したセットの出力も数える（消したセットは名前が無い）。並びはタブの並び
+    t = T0
+    s = Settings(str(tmp_path / 'config'))
+    p2 = s.add_preset('ワンセイバー')
+    p3 = s.add_preset('しまったセット')
+    s.archive_preset(p3, t)
+    names = {p['id']: p['name'] for p in s.presets(brief=True) + s.presets(brief=True, archived=True)}
+    st = Store(str(tmp_path / 'db.sqlite'))
+
+    def export(preset, at, songs):
+        with st.tx():
+            run = st.conn.execute('INSERT INTO recommendation_runs(created_at, settings, preset) VALUES(?,?,?)', (at, '{}', preset)).lastrowid
+            for lid in songs:
+                st.conn.execute("INSERT INTO recommendation_items(run_id, leaderboard_id, kind, exported) VALUES(?,?,'played',1)", (run, lid))
+            st.conn.execute("INSERT INTO recommendation_items(run_id, leaderboard_id, kind, exported) VALUES(?,'X','played',0)", (run,))   # 次点
+            st.conn.execute("INSERT INTO exports(run_id, exported_at, path, method) VALUES(?,?,'x','write')", (run, at))
+    export('p1', t - 100, ['A', 'B'])
+    export(p2, t + 50, ['C', 'D'])
+    export(p3, t + 60, ['E'])          # アーカイブしたセット
+    export('p9', t + 70, ['F'])        # 消したセット
+    export('p1', t + 100, ['A', 'C'])  # p1 の次の出力（B は外れた）
+    export(p2, t + 400, ['G'])         # G はプレイの後に出力した
+    plays = [('A', t + 200), ('B', t + 200), ('B', t), ('C', t + 200), ('C', t + 80), ('E', t + 200), ('F', t + 200), ('G', t + 300),
+             ('H', t + 200), ('X', t + 200)]
+    items = [{'leaderboard_id': lid, 'timeset': ts} for lid, ts in plays]
+    views._in_lists(st, s, items)
+    got = [[(v['preset'], v['name']) for v in x['lists']] for x in items]
+    assert got == [[('p1', names['p1'])], [], [('p1', names['p1'])], [('p1', names['p1']), (p2, 'ワンセイバー')], [(p2, 'ワンセイバー')],
+                   [(p3, 'しまったセット')], [('p9', None)], [], [], []]
 
 
 def test_map_range(tmp_path):

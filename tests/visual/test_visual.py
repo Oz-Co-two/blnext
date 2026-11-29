@@ -1,6 +1,8 @@
 # 画面の比較: screens.py の画面ごとに撮って、基準の写真と比べる（vislib.py）。
 # 変化した画面は失敗にせず「要確認」にする（tools/run_tests.py の要約に出る。まとめは test-out/visual/review.png・report.html）。
 # 意図した変化なら `tools/run_tests.py visual --accept` で基準を置き換える。崩れ（重なり・はみ出し）は e2e の test_screens.py が確かめる
+import json
+
 import pytest
 
 import vislib
@@ -18,6 +20,13 @@ def settle(a):
     # ずれた。2026-11-01 に「10/29」→「11/1」で）
     a.js("document.querySelectorAll('#dataAt,.when').forEach(e=>{const w=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);"
          " for(let n;(n=w.nextNode());) n.nodeValue=n.nodeValue.replace(/[0-9]+/g,'00');}); true")
+    if getattr(a, 'path_alias', None):   # 分けて流す時: 組ごとのデータの場所を、基準を撮った場所（_data）の文字にする（conftest）
+        a.js("((src,dst)=>{const re=new RegExp(src.replace(/[.*+?^${}()|[\\]\\\\]/g,'\\\\$&'),'gi'); const fix=s=>s.replace(re,dst);"
+             " const w=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);"
+             " for(let n;(n=w.nextNode());) if(re.test(n.nodeValue)){re.lastIndex=0; n.nodeValue=fix(n.nodeValue);}"
+             " document.querySelectorAll('input,textarea').forEach(e=>{e.value=fix(e.value);});"
+             " document.querySelectorAll('[title]').forEach(e=>{e.title=fix(e.title);}); return true;})(%s,%s)"
+             % (json.dumps(a.path_alias[0]), json.dumps(a.path_alias[1])))
     # 曲のカバー画像は見える所に近づくまで読まない（data-src に置いてある）。撮る全体を同じに写すため、すぐ読ませてから待つ
     a.js("document.querySelectorAll('img.songCover[data-src]').forEach(i=>{if(!i.getAttribute('src')) i.src=i.dataset.src;}); true")
     a.js("Promise.all([document.fonts.ready, ...[...document.images].map(i=>i.complete?1:new Promise(r=>{i.onload=i.onerror=r;}))]).then(()=>true)")

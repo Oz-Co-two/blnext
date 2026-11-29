@@ -1017,3 +1017,62 @@ def test_exclude_other_sets_only_between_on_sets(server, data):
     call(server, 'settings/save', {'changes': {'exclude_other_sets': True}, 'preset': c})
     call(server, 'presets/delete', {'id': b})
     assert call(server, 'recommend/rebuild', {'preset': c})['filters']['otherOut'] == 0 and hashes(c) == hashes('p1')
+
+
+# ---- アーカイブ（使わないセットをしまっておき、後で戻す） ----
+
+def test_archived_set_does_not_affect_others(server, data):
+    """アーカイブしたセットは、タブ・組のセット（交互に選ぶ・ほかのセットの曲を外す）・全部のセットを書き込む・ホームの振り返りに出ない。
+    保存したリスト・固定した曲・値は残り、戻すとタブの一番後ろに出て開く（リストは作った時のまま）"""
+    fresh(server)
+    c = serve.SETTINGS.add_preset('C', copy_from='p1')
+    for pid in ('p1', c):
+        call(server, 'settings/save', {'changes': {'exclude_other_sets': True}, 'preset': pid})
+        call(server, 'recommend', {'preset': pid})
+    assert not hashes(c) & hashes('p1')                                   # 組のセットどうしは同じ曲を入れない
+    pin = call(server, 'recommend', {'preset': c})['runnersUp'][0]['leaderboard_id']
+    act(server, 'pin', pin, preset=c)
+    act(server, 'remove', call(server, 'recommend', {'preset': c})['items'][0]['leaderboard_id'], preset=c)
+    assert call(server, 'export', {'preset': c})['ok']
+    assert [x['preset'] for x in call(server, 'home')['review']['runs']] == ['p1', c]   # p1 は作り物のデータの出力
+    saved = serve.STORE.q1('SELECT payload FROM rec_lists WHERE preset=?', (c,))['payload']
+    assert call(server, 'status')['group'] == ['p1', c] and serve._other_songs(serve.SETTINGS.view('p1'))
+    call(server, 'presets/open', {'id': c})
+
+    r = call(server, 'presets/archive', {'id': c})
+    assert r['ok'] and [p['id'] for p in r['presets']] == ['p1'] and r['activePreset'] == 'p1' and r['archivedCount'] == 1
+    assert r['group'] == ['p1'] and c not in serve.SESSION                # 組から外れる。アプリを閉じるまでの外した曲だけ忘れる
+    (a,) = r['archived']
+    assert (a['id'], a['name'], a['modes'], a['songs']) == (c, 'C', ['Standard'], 15) and a['lastExport']
+    assert a['level'] == serve.difficulty_of(serve.SETTINGS.values('p1'))   # 写した p1 と同じ段階（作り物のデータはカスタム）
+    assert call(server, 'status')['archivedCount'] == 1 and call(server, 'settings/get')['archivedCount'] == 1
+    assert serve._other_songs(serve.SETTINGS.view('p1')) == set()         # ほかのセットの曲を外す元にならない
+    assert call(server, 'recommend/rebuild', {'preset': 'p1'})['filters']['otherOut'] == 0
+    assert [x['preset'] for x in call(server, 'home')['review']['runs']] == ['p1']   # ホームの振り返りに出ない
+    assert [x['preset'] for x in call(server, 'export/all')['results']] == ['p1']
+    for name in ('recommend', 'settings/get', 'cover/get'):               # 画面からは開けない
+        assert call(server, name, {'preset': c})['error'] == 'no-preset'
+    assert call(server, 'presets/open', {'id': c})['error'] == 'no-preset'
+    assert call(server, 'presets/archive', {'id': 'p1'})['error'] == 'last-preset'
+    assert call(server, 'presets/archive', {'id': c})['error'] == 'no-preset'
+    assert call(server, 'presets/restore', {'id': 'p1'})['error'] == 'no-preset'
+    assert call(server, 'presets/archived')['archived'][0]['id'] == c
+
+    r = call(server, 'presets/restore', {'id': c})
+    assert r['ok'] and [p['id'] for p in r['presets']] == ['p1', c] and r['activePreset'] == c and r['archived'] == []
+    assert r['group'] == ['p1', c]
+    assert serve.STORE.q1('SELECT payload FROM rec_lists WHERE preset=?', (c,))['payload'] == saved   # 作った時のまま
+    rc = call(server, 'recommend', {'preset': c})
+    assert pin in ids(rc['items']) and (pin, 'pin') in marks()            # 固定も残る
+    assert rc['pending']                                                  # p1 が C の曲を使ったので、作り直すと変わる
+
+
+def test_delete_archived_set(server, data):
+    """アーカイブしたセットは消せる（使っているセットの数に関係なく）。保存したリストと固定も消える"""
+    c = serve.SETTINGS.add_preset('C', copy_from='p1')
+    pin = call(server, 'recommend', {'preset': c})['runnersUp'][0]['leaderboard_id']
+    act(server, 'pin', pin, preset=c)
+    call(server, 'presets/archive', {'id': c})
+    r = call(server, 'presets/delete', {'id': c})
+    assert r['ok'] and r['archived'] == [] and r['archivedCount'] == 0 and [p['id'] for p in r['presets']] == ['p1']
+    assert serve.STORE.q1('SELECT 1 AS x FROM rec_lists WHERE preset=?', (c,)) is None and (pin, 'pin') not in marks()

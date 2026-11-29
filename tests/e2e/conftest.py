@@ -147,6 +147,11 @@ def ui(app):
     保存したおすすめのリスト・テストで出力した記録（ホームの振り返りと「前回の出力から」が前のテストの出力に左右されないように）を
     戻し、幅を 1280 にする"""
     s = app.serve
+    for p in s.SETTINGS.presets(brief=True, archived=True):   # アーカイブしたセット（p1 なら戻す）
+        if p['id'] == 'p1':
+            s.SETTINGS.restore_preset('p1')
+        else:
+            s.SETTINGS.delete_preset(p['id'])
     for pid in [p for p in s.SETTINGS.preset_ids() if p != 'p1']:
         s.SETTINGS.delete_preset(pid)
     s.SETTINGS.reset(CHANGED_KEYS, preset='p1')

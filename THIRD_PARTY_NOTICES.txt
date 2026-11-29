@@ -286,7 +286,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 -----------------------------------------------------
-7. setuptools 84.0.0
+7. setuptools 84.2.1
    https://github.com/pypa/setuptools
 -----------------------------------------------------
 Copyright Jason R. Coombs
@@ -324,7 +324,7 @@ PyInstaller のブートローダーが含まれます。
   https://github.com/pyinstaller/pyinstaller/blob/develop/COPYING.txt
 
 -----------------------------------------------------
-9. NumPy 2.5.4（OpenBLAS・LAPACK・GCC runtime を含む）
+9. NumPy 2.5.5（OpenBLAS・LAPACK・GCC runtime を含む）
    https://numpy.org/
 -----------------------------------------------------
 Copyright (c) 2005-2025, NumPy Developers.

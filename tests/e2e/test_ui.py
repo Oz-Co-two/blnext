@@ -339,14 +339,40 @@ def test_home_changes_scroll(ui, monkeypatch):
     assert ui.js(f"{col % 'passedBy'}.querySelectorAll('li').length") == 25
     assert ui.js(f"{col % 'passed'}.querySelector('h3').textContent") == '抜いた人 9人'
     assert ui.js(f"{col % 'passed'}.querySelectorAll('li').length") == 9
-    # 伸ばした曲は、見出しに全部の総PP の増え、曲ごとに曲の PP と総PP の増え（作り物のデータは1曲伸ばしてある）
+    # 伸ばした曲は、見出しに曲数の内訳（プレイリスト・ほか）と全部の総PP の増えと blnext の印、曲ごとに曲の PP と総PP の増え
+    # （作り物のデータは、出力したリストの1曲を伸ばし、リストの外の1曲を初めてクリアしてある）
     home = ui.serve.views.home(ui.serve.STORE, ui.serve.SETTINGS)
     n = len(home['improved'])
     assert n and ui.js(f"{col % 'improved'}.querySelectorAll('li').length") == n
+    listed = [x for x in home['improved'] if x['lists']]
+    assert listed and len(listed) < n and any(x['firstClear'] for x in home['improved'])
     up = lambda v: '±0' if abs(v) < 0.005 else '▲ {:,.2f}'.format(v)
-    assert ui.js(f"{col % 'improved'}.querySelector('h3').textContent") == '自分が伸ばした曲 %d曲 総PP %s' % (n, up(home['improvedGain']))
+    assert ui.js(f"{col % 'improved'}.querySelector('h3').textContent") == '自分が伸ばした曲 %d曲（プレイリスト %d・ほか %d） 総PP %sblnext' % (
+        n, len(listed), n - len(listed), up(home['improvedGain']))
+    assert ui.js(f"{col % 'improved'}.querySelector('h3 .brandMark img').getAttribute('src')") == '/icons/app.svg'
     assert ui.js(f"[...{col % 'improved'}.querySelectorAll('.chgPp')].map(e=>e.textContent)") == [
-        '曲のPP %s総PP %s' % (up(x['pp'] - x['old_pp']), up(x['gain'])) for x in home['improved']]
+        '曲のPP {:,.2f} {}総PP {}'.format(x['pp'], up(x['pp'] - (x['old_pp'] or 0)), up(x['gain'])) for x in home['improved']]
+    # 曲ごとの★・精度の伸び・伸ばしたプレイの情報（ミスの数・前の自己ベストから何日・挑戦の回数）。譜面の pass などは★に指を置くと出る
+    x = next(v for v in home['improved'] if not v['firstClear'] and v['lists'])
+    row = f"{col % 'improved'}.querySelector('li[data-id=\"{x['leaderboard_id']}\"]')"
+    assert ui.js(f"{row}.querySelector('.chgStar').textContent") == '★{:.2f}'.format(x['stars'])
+    assert 'pass ' in ui.js(f"{row}.querySelector('.chgStar').title")
+    acc = ui.js(f"{row}.querySelector('.chgAcc').textContent")
+    assert acc.startswith('プレイリスト') and acc.endswith('▲ {:.2f}%'.format(100 * (x['acc'] - x['old_acc'])))
+    assert 'スタンダード' in ui.js(f"{row}.querySelector('.chgTag').title")   # どのセットのリストか
+    meta = ui.js(f"[...{row}.querySelectorAll('.chgMeta .chgMI')].map(e=>e.textContent)")
+    assert meta[0].endswith('に更新') and 'ミス %d' % x['miss'] in meta and '挑戦 %d 回' % x['playCount'] in meta
+    assert any(m.startswith('前の自己ベストから ') for m in meta)
+    # 初クリア: 印と今の精度だけ（前の自己ベストから何日は無い）。リストの外なので「プレイリスト」の印は無い
+    x = next(v for v in home['improved'] if v['firstClear'] and not v['lists'])
+    row = f"{col % 'improved'}.querySelector('li[data-id=\"{x['leaderboard_id']}\"]')"
+    assert ui.js(f"{row}.querySelector('.chgAcc').textContent") == '初クリア{:.2f}%'.format(100 * x['acc'])
+    assert ui.js(f"!!{row}.querySelector('.chgTag')") is False
+    meta = ui.js(f"[...{row}.querySelectorAll('.chgMeta .chgMI')].map(e=>e.textContent)")
+    assert meta[0].endswith('に更新') and not any(m.startswith('前の自己ベスト') for m in meta)
+    # 前回のプレイリストの結果の見出しにも blnext の印
+    assert ui.js("[...document.querySelectorAll('#main section.card')].find(c=>c.querySelector('h2').textContent==='前回のプレイリストの結果')"
+                 ".querySelector('.cardHead .brandMark').textContent") == 'blnext'
     assert ui.js("!!document.querySelector('.chgToggle')") is False
     boxes = "[...document.querySelectorAll('.chgBox')].map(b=>[b.clientHeight,b.scrollHeight])"
     hs = ui.js(boxes)
@@ -414,7 +440,7 @@ def test_home_review_first_clear(ui):
         ui.open('home')
         counts = ui.js("Object.fromEntries([...document.querySelectorAll('.revCount')].map(e=>[e.classList[1], e.querySelector('b').textContent]))")
         assert counts == {'improved': '1', 'firstClear': '2', 'played': '1', 'notPlayed': str(rest)}
-        assert ui.js("[...document.querySelectorAll('.revTag.firstClear')].map(e=>e.textContent)") == ['初クリア', '初クリア']
+        assert ui.js("[...document.querySelectorAll('.revTable .revTag.firstClear')].map(e=>e.textContent)") == ['初クリア', '初クリア']
         errs = ui.js("[...document.querySelectorAll('.revErr')].map(e=>e.textContent)")
         assert errs[0] == ('この回の推定との差（今回の精度 − 推定精度の平均）: 伸びた +1.00%（1曲）・初クリア -5.00%（2曲）・'
                            '伸びなかった -3.00%（1曲）'), errs
@@ -460,7 +486,9 @@ def test_difficulty_slider_on_recommend(ui):
     ui.until("![...document.querySelectorAll('.recList')[0].querySelectorAll('.badge')].some(b=>!b.classList.contains('played'))",
              what='未プレイの曲が外れる')
     hint = ui.js("document.querySelector('.condItem[data-key=difficulty] .condHint').innerText")
-    assert hint.startswith('未プレイは pass 2.20 まで（あなたがクリアしてきた曲の75%点）'), hint
+    from core.estimate import clear
+    p75 = clear.map_range(ui.serve.STORE, ui.self_id)['pass']['p75']   # 作り物のデータでは 2.25
+    assert hint.startswith('未プレイは pass %.2f まで（あなたがクリアしてきた曲の75%%点）' % p75), hint
     assert '挑戦枠: 0 曲まで' in ui.js("document.querySelector('.recCond .diffNow').innerText")
     # キーでも動かせる（右へ＝難しく）
     ui.js("document.querySelector('.recCond .diffStop.on').focus()")

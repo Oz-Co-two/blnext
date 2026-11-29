@@ -197,6 +197,19 @@ button.coverTile:focus-visible{ border-color:var(--accent-text); }
 .presetTab.dropAfter{ box-shadow:4px 0 0 -1px var(--accent-text); }
 .presetTabs.small{ margin:-2px 0 10px; }
 .presetTabs.small .presetTab{ padding:3px 11px; font-size:12px; }
+/* アーカイブ（presets.js の archiveTab・archiveDialog）。タブの並びのボタンは「＋ セットを足す」と同じ控えめな形に、しまっている数を添える */
+.presetArc{ background:var(--panel); border:1px dashed var(--outline); color:var(--textmute); padding:6px 14px; border-radius:999px;
+  display:inline-flex; align-items:center; gap:6px; white-space:nowrap; }
+.presetArc:hover{ background:var(--widget); }
+.presetArc .archN{ background:var(--widget2); color:var(--text); border-radius:999px; padding:0 7px; font-size:11px; line-height:18px; }
+.modal.arDlg{ width:min(560px,100%); }
+.arNow{ display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.arHead{ font-size:14px; }
+.arItems{ list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:6px; }
+.arItem{ display:flex; align-items:center; gap:12px; padding:8px 12px; background:var(--bg); border:1px solid var(--outline); border-radius:8px; }
+.arInfo{ flex:1; min-width:0; display:flex; flex-direction:column; gap:2px; line-height:1.5; }
+.arName{ overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.arActs{ flex:none; display:flex; gap:6px; }
 input.num{ width:110px; }
 input.short{ width:70px; }
 input.mid{ width:240px; }
@@ -261,9 +274,13 @@ svg.chart .refLbl{ fill:var(--textdim); font-size:11px; }
 .tip.on{ opacity:1; }
 /* 前回からの変化の3列（home.js の changes）。列は横に並ぶと同じ高さに伸びるので、枠（.chgBox）も一番長い列の高さにそろう。
    枠の高さの上限は曲5曲・人15人ほど。超えた分は枠の中でスクロールする */
-.chgGrid{ display:grid; grid-template-columns:2fr 1fr 1fr; gap:18px; }
+.chgGrid{ display:grid; grid-template-columns:minmax(0,3fr) minmax(0,1fr) minmax(0,1fr); gap:18px; }   /* 伸ばした曲は情報が多いので広く */
 .chgCol{ display:flex; flex-direction:column; min-width:0; }
+/* 列の見出し（名前・数・総PP）。伸ばした曲の列は右端に blnext の印（.brandMark）。狭い時は項目ごとに折り返す */
+.chgCol h3{ display:flex; flex-wrap:wrap; align-items:baseline; column-gap:4px; }
 .chgCol .chgCount{ font-weight:400; }
+.chgCol .chgSplit{ color:var(--textmute); font-size:12px; }
+.chgCol h3 .brandMark{ margin-left:auto; align-self:center; }
 .chgBox{ flex:1 1 auto; max-height:360px; overflow-y:auto; background:var(--bg); border:1px solid var(--outline); border-radius:8px; padding:2px 10px; }
 .chgBox > p{ margin:6px 0; }
 ul.chg{ list-style:none; margin:0; padding:0; font-size:13px; }
@@ -306,11 +323,16 @@ table.revTable td{ vertical-align:middle; }
 .rvV.est, .rvV.acc{ min-width:62px; }
 .rvV.exp{ min-width:68px; }
 .rvV.pp{ min-width:50px; }
-.rvV.gain{ min-width:52px; }
+.rvV.day, .rvV.gain{ min-width:56px; }
 .rvV.ref{ color:var(--textmute); }
+/* 見出しの上の小さい字の行（総PP の「今日の分」「出力から」。ほかの見出しは空で、高さだけ取って字の行をそろえる）。
+   狭い時は値を縦に積むので、空の物は出さない（字のある物は別の行のまま。1行に続けると幅を取り、文字を最大にした時に表がはみ出した） */
+.rvV .sub{ display:block; font-size:11px; color:var(--textmute); }
+.rvV .sub:empty::before{ content:'\00a0'; }
 @container main (max-width: 860px){
   .grpVals{ flex-direction:column; align-items:flex-end; gap:1px; }
   .rvV{ min-width:0; }
+  .rvV .sub:empty{ display:none; }
 }
 /* 上下の人の表の「前回の出力から」（2段の見出し）。列が6つになり、幅 960 の2列の並び（カードが狭い）で長い名前がはみ出したので、
    名前の列は残りの幅だけにして（max-width:0＋width:100%）、狭ければ「…」で切る */
@@ -525,8 +547,26 @@ ul.chg .chgName{ display:flex; gap:6px; align-items:baseline; min-width:0; white
 ul.chg .chgName .song{ flex:0 1 auto; }
 ul.chg .chgName .mute{ flex:none; }
 ul.chg .chgAcc{ text-align:left; }
+ul.chg .chgAcc b{ color:var(--text); }
+ul.chg .chgAcc .delta{ font-size:12px; }
+/* ★（譜面の難しさの pass・acc・tech は指を置くと出る）・モード（両手のほか）・伸ばしたプレイの日時・FC かミス・モディファイアなど */
+ul.chg .chgStar{ flex:none; color:var(--accent-text); font-weight:700; font-variant-numeric:tabular-nums; }
+ul.chg .chgMode{ flex:none; font-size:11px; border:1px solid var(--outline); border-radius:4px; padding:0 5px; color:var(--textdim); }
+ul.chg .chgMeta{ line-height:1.4; }
+ul.chg .chgMI{ white-space:nowrap; }
+ul.chg .chgFc{ color:var(--accent-text); font-weight:700; }
 ul.chg .chgPp{ flex:none; display:flex; flex-direction:column; align-items:flex-end; line-height:1.3; font-size:12px; white-space:nowrap; }
 .chgCol h3 .chgGain{ margin-left:4px; font-weight:normal; font-size:12px; }
+/* 伸ばした曲の印（精度の行の頭）: プレイリストの曲（そのプレイの時点で、どれかのセットの一番新しい出力に入っていた）・初クリア（.revTag と同じ見た目） */
+ul.chg .chgTag{ padding:0 5px; border:1px solid var(--accent-text); border-radius:4px; color:var(--accent-text); font-size:11px; white-space:nowrap; }
+ul.chg .chgAcc .chgTag, ul.chg .chgAcc .revTag{ margin-right:5px; }
+/* スクリーンショット用の小さな印（home.js の brand。アイコンと「blnext」）。その所だけを切り取って載せた時に、何のアプリの画面か分かるように。
+   「自分が伸ばした曲」の列の見出しと「前回のプレイリストの結果」の見出しの右端。うるさくならない色・大きさ */
+.brandMark{ display:inline-flex; align-items:center; gap:4px; flex:none; font-size:11px; font-weight:700; letter-spacing:.04em;
+  color:var(--textmute); white-space:nowrap; }
+.brandMark img{ width:13px; height:13px; flex:none; opacity:.85; }
+/* 見出しの右側（「前回のプレイリストの結果」の出力の時刻と blnext の印）。狭い時は折り返す */
+.cardHeadR{ display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:2px 12px; min-width:0; }
 @container main (max-width: 860px){
   .songCover{ width:44px; height:44px; }
   .recRow .song{ gap:8px; }

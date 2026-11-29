@@ -10,6 +10,12 @@
 #   ファイルの形: {共通の項目…, "presets": [{"id": "p1", "name": "スタンダード", "values": {セットの項目…}, "cover": "p1.png"}, …]}
 #   セットの項目が直下にある昔の形は、最初のセット（p1）として読み、次に書く時に presets の中へ移す
 #   presets の並びが画面のタブの並び（利用者が並べ替えられる。reorder_presets）。最初のセットが p1 とは限らない
+# アーカイブ（2026-11-27 に利用者の要望「リストを一時的に使わない状態に。まとめておいて、後で引っ張り出せるように。アーカイブ中は
+# ほかのプレイリストに影響が出ないように」）: セットに "archived": <アーカイブした時刻> を付けてしまう（archive_preset・restore_preset）。
+# presets()・preset_ids()・view()・update() などは、言わなければアーカイブしたセットを数えない＝タブ・全部のセットを書き込む・
+# 組のセット（ほかのセットと同じ曲を入れない）・先に作る推定・取得の比較対象の人数（min_scores）・ホームの振り返りから自動で外れる。
+# 値・画像・保存したリスト・固定した曲は消さずに残し、戻すと元のとおり使える。出力ファイル名が重ならないことだけは、アーカイブした
+# セットとも確かめる（戻した時に同じファイルを上書きし合わないように）
 import json, math, os, re, shutil, threading
 from .fsutil import write_atomic
 
@@ -182,7 +188,8 @@ def _free_filename(stem, taken):
 
 FIRST_PRESET = 'p1'
 FIRST_NAME = 'スタンダード'
-MAX_PRESETS = 10
+MAX_PRESETS = 10    # 使っている（アーカイブしていない）セットの数の上限（タブに並ぶ数）
+MAX_ARCHIVED = 20   # アーカイブしたセットの数の上限（使っているセットとは別に数える）
 NAME_MAX = 30
 PRESET_ID = re.compile(r'p[0-9]{1,4}')
 COVER_NAME = re.compile(r'p[0-9]{1,4}\.(png|jpg)')   # config/covers/ の中のファイル名（Python が付ける）
@@ -276,16 +283,32 @@ def _value(key, raw_values, default):
     return list(default) if isinstance(default, (list, tuple)) else default
 
 
+def _archived_at(p):
+    """セットをアーカイブした時刻（アーカイブしていなければ None）"""
+    t = p.get('archived')
+    return t if isinstance(t, int) and not isinstance(t, bool) and t > 0 else None
+
+
+def _active(presets):
+    """使っている（アーカイブしていない）セットだけ（並びはそのまま）"""
+    return [p for p in presets if 'archived' not in p]
+
+
 def _presets_of(raw):
-    """ファイルの中身からセットの並びを取り出す（壊れた物は飛ばす）。1つも無ければ、昔の形（項目が直下）から最初のセットを作る"""
-    out, seen = [], set()
+    """ファイルの中身からセットの並び（アーカイブしたセットも）を取り出す（壊れた物は飛ばす）。1つも無ければ、昔の形（項目が直下）から
+    最初のセットを作る。使っているセットが1つも無ければ（手で書き換えた時）、最初のセットをアーカイブから出した物として読む"""
+    out, seen, n_active, n_archived = [], set(), 0, 0
     ps = raw.get('presets')
     for p in ps if isinstance(ps, list) else []:
-        if not isinstance(p, dict) or len(out) >= MAX_PRESETS:
+        if not isinstance(p, dict):
             continue
         pid = p.get('id')
         if not isinstance(pid, str) or not PRESET_ID.fullmatch(pid) or pid in seen:
             continue
+        archived = _archived_at(p)
+        if (n_archived >= MAX_ARCHIVED) if archived else (n_active >= MAX_PRESETS):
+            continue
+        n_archived, n_active = n_archived + bool(archived), n_active + (not archived)
         seen.add(pid)
         try:
             name = check_name(p.get('name'))
@@ -296,9 +319,13 @@ def _presets_of(raw):
         cover = p.get('cover')
         if isinstance(cover, str) and COVER_NAME.fullmatch(cover) and cover.split('.')[0] == pid:
             q['cover'] = cover
+        if archived:
+            q['archived'] = archived
         out.append(q)
     if not out:
         out = [{'id': FIRST_PRESET, 'name': FIRST_NAME, 'values': _margin_of_level({k: raw[k] for k in PRESET_KEYS if k in raw})}]
+    if not _active(out):
+        out[0].pop('archived')
     return out
 
 
@@ -342,10 +369,11 @@ class Settings:
         return next((p for p in presets if p['id'] == pid), None)
 
     def _pick(self, raw, presets, pid):
-        """pid のセット。None なら画面で開いているセット、無ければ最初のセット"""
+        """pid のセット（使っているセットの中で）。None なら画面で開いているセット、無ければ最初のセット"""
+        active = _active(presets)
         if pid is None:
             pid = _value('active_preset', raw, SPEC['active_preset']['default'])
-        return self._find(presets, pid) or presets[0]
+        return self._find(active, pid) or active[0]
 
     @staticmethod
     def _merged(raw, p):
@@ -380,13 +408,18 @@ class Settings:
         presets = _presets_of(raw)
         return self._pick(raw, presets, None)['id']
 
-    def presets(self, brief=False):
-        """セットの並び。brief でなければ、各セットの全項目の値と、セットごとに違う初期値も付ける"""
+    def presets(self, brief=False, archived=False):
+        """使っているセットの並び（archived なら、アーカイブしたセットの並びで、アーカイブした時刻 archived も付ける）。
+        brief でなければ、各セットの全項目の値と、セットごとに違う初期値も付ける"""
         with self._lock:
             raw = self._read_raw()
         out = []
         for p in _presets_of(raw):
+            if ('archived' in p) != archived:
+                continue
             d = {'id': p['id'], 'name': p['name'], 'cover': p.get('cover')}
+            if archived:
+                d['archived'] = p['archived']
             if not brief:
                 d['values'] = self._merged(raw, p)
                 d['defaults'] = {k: preset_default(k, p['id'], p['name']) for k in ('output_filename', 'playlist_title')}
@@ -395,11 +428,19 @@ class Settings:
 
     def cover_path(self, preset):
         """セットの画像のファイル（無ければ None）"""
-        p = next((x for x in self.presets(brief=True) if x['id'] == preset), None)
-        if not p or not p['cover']:
+        with self._lock:
+            p = self._find(_presets_of(self._read_raw()), preset)
+        if not p or not p.get('cover'):
             return None
         path = os.path.join(self.cover_dir, p['cover'])
         return path if os.path.isfile(path) else None
+
+    def _find_active(self, presets, pid):
+        """使っているセットの pid（無い・アーカイブしたセットなら SettingsError('no-preset')）"""
+        p = self._find(_active(presets), pid)
+        if not p:
+            raise SettingsError('no-preset', str(pid))
+        return p
 
     # ---- 書く ----
     def update(self, changes, *, trusted=False, preset=None):
@@ -416,11 +457,11 @@ class Settings:
         with self._lock:
             raw = self._read_raw()
             presets = _presets_of(raw)
-            if preset is not None and not self._find(presets, preset):
-                raise SettingsError('no-preset', str(preset))
+            if preset is not None:
+                self._find_active(presets, preset)
             p = self._pick(raw, presets, preset)
-            if 'active_preset' in ok and not self._find(presets, ok['active_preset']):
-                raise SettingsError('no-preset', ok['active_preset'])
+            if 'active_preset' in ok:
+                self._find_active(presets, ok['active_preset'])
             for k, v in ok.items():
                 if k in PRESET_KEYS:
                     p['values'][k] = v
@@ -439,8 +480,8 @@ class Settings:
         with self._lock:
             raw = self._read_raw()
             presets = _presets_of(raw)
-            if preset is not None and not self._find(presets, preset):
-                raise SettingsError('no-preset', str(preset))
+            if preset is not None:
+                self._find_active(presets, preset)
             p = self._pick(raw, presets, preset)
             for k in keys:
                 if k in PRESET_KEYS:
@@ -452,7 +493,7 @@ class Settings:
             return self._merged(raw, p)
 
     def _check_unique(self, raw, presets):
-        """出力ファイル名がセット同士で重ならないこと（重なると同じファイルを上書きし合う）"""
+        """出力ファイル名がセット同士で重ならないこと（重なると同じファイルを上書きし合う）。アーカイブしたセットとも比べる（戻した時に重ならないように）"""
         names = [self._merged(raw, p)['output_filename'].lower() for p in presets]
         if len(set(names)) != len(names):
             raise SettingsError('duplicate-filename', 'output_filename')
@@ -463,14 +504,10 @@ class Settings:
         with self._lock:
             raw = self._read_raw()
             presets = _presets_of(raw)
-            if len(presets) >= MAX_PRESETS:
+            if len(_active(presets)) >= MAX_PRESETS:
                 raise SettingsError('too-many-presets')
-            src = None
-            if copy_from is not None:
-                src = self._find(presets, copy_from)
-                if not src:
-                    raise SettingsError('no-preset', str(copy_from))
-            # 消したセットの id は使い回さない（DB に残る固定・出力の記録が別のセットに付かないように）
+            src = self._find_active(presets, copy_from) if copy_from is not None else None
+            # 消したセットの id は使い回さない（DB に残る固定・出力の記録が別のセットに付かないように）。アーカイブしたセットの id も避ける
             seq = raw.get('preset_seq') if isinstance(raw.get('preset_seq'), int) else 0
             n = max([seq] + [int(p['id'][1:]) for p in presets]) + 1
             if n > 9999:
@@ -517,7 +554,8 @@ class Settings:
                 raise SettingsError('preset-exists', '・'.join(taken))
             if len(presets) + len(levels) > MAX_PRESETS:
                 raise SettingsError('too-many-presets')
-            files = {p['values']['output_filename'].lower() for p in presets}
+            # ファイル名はアーカイブしたセットの物も避ける（同じ名前のセットがアーカイブにあっても、新しく作れる）
+            files = {p['values']['output_filename'].lower() for p in presets + self.presets(archived=True)}
             out = []
             for level in levels:
                 name = DIFFICULTY_SETS[level]
@@ -554,39 +592,80 @@ class Settings:
             self._write(raw, presets)
 
     def reorder_presets(self, ids):
-        """セットの並びを ids（今あるセットの id をちょうど1回ずつ並べた物）にする。並び＝おすすめの画面のタブ・ホームの振り返りの
+        """使っているセットの並びを ids（使っているセットの id をちょうど1回ずつ並べた物）にする。並び＝おすすめの画面のタブ・ホームの振り返りの
         タブ・全部のセットを書き込む順。ちょうどの並べ替えでなければ何も書かずに SettingsError('bad-request')。
-        組のセットを交互に選ぶ順（serve.py の _group_ids）は難しさの順なので、並びを変えても変わらない"""
+        組のセットを交互に選ぶ順（serve.py の _group_ids）は難しさの順なので、並びを変えても変わらない。アーカイブしたセットは後ろにそのまま"""
         with self._lock:
             raw = self._read_raw()
             presets = _presets_of(raw)
+            active = _active(presets)
             if (not isinstance(ids, list) or not all(isinstance(x, str) for x in ids) or len(set(ids)) != len(ids)
-                    or sorted(ids) != sorted(p['id'] for p in presets)):
+                    or sorted(ids) != sorted(p['id'] for p in active)):
                 raise SettingsError('bad-request')
-            self._write(raw, [self._find(presets, x) for x in ids])
+            self._write(raw, [self._find(active, x) for x in ids] + [p for p in presets if 'archived' in p])
+
+    @staticmethod
+    def _fix_open(raw, presets):
+        """開いているセット（active_preset）が使っているセットに無ければ、最初のセット（並びの一番前）を開く"""
+        active = _active(presets)
+        if not Settings._find(active, _value('active_preset', raw, FIRST_PRESET)):
+            raw.pop('active_preset', None)   # 初期値（p1）のままで合う時はキーを残さない
+            if active[0]['id'] != FIRST_PRESET:
+                raw['active_preset'] = active[0]['id']
 
     def delete_preset(self, pid):
-        """セットを消す（最後の1つは消せない）。開いていたセットなら最初のセット（並びの一番前）を開く"""
+        """セットを消す（アーカイブしたセットも。使っているセットの最後の1つは消せない）。開いていたセットなら最初のセット（並びの一番前）を開く"""
         with self._lock:
             raw = self._read_raw()
             presets = _presets_of(raw)
             p = self._find(presets, pid)
             if not p:
                 raise SettingsError('no-preset', str(pid))
-            if len(presets) <= 1:
+            if 'archived' not in p and len(_active(presets)) <= 1:
                 raise SettingsError('last-preset')
-            was_open = self._pick(raw, presets, None) is p
             presets.remove(p)
-            if was_open or not self._find(presets, _value('active_preset', raw, FIRST_PRESET)):
-                raw.pop('active_preset', None)   # 初期値（p1）のままで合う時はキーを残さない
-                if presets[0]['id'] != FIRST_PRESET:
-                    raw['active_preset'] = presets[0]['id']
+            self._fix_open(raw, presets)
             self._write(raw, presets)
-            if p.get('cover'):
-                try:
-                    os.remove(os.path.join(self.cover_dir, p['cover']))
-                except OSError:
-                    pass
+            self._remove_cover(p)
+
+    def archive_preset(self, pid, now):
+        """使っているセットをアーカイブする（値・画像は残す。並びの後ろへ）。開いていたセットなら最初のセットを開く。
+        使っているセットの最後の1つは 'last-preset'、アーカイブが上限なら 'too-many-archived'"""
+        with self._lock:
+            raw = self._read_raw()
+            presets = _presets_of(raw)
+            p = self._find_active(presets, pid)
+            if len(_active(presets)) <= 1:
+                raise SettingsError('last-preset')
+            if len(presets) - len(_active(presets)) >= MAX_ARCHIVED:
+                raise SettingsError('too-many-archived')
+            presets.remove(p)
+            p['archived'] = max(1, int(now))
+            presets.append(p)
+            self._fix_open(raw, presets)
+            self._write(raw, presets)
+
+    def restore_preset(self, pid):
+        """アーカイブしたセットを戻す（使っているセットの一番後ろのタブへ）。アーカイブに無ければ 'no-preset'、
+        使っているセットが上限なら 'too-many-presets'。開くセットは変えない（呼ぶ側が決める）"""
+        with self._lock:
+            raw = self._read_raw()
+            presets = _presets_of(raw)
+            p = self._find(presets, pid)
+            if not p or 'archived' not in p:
+                raise SettingsError('no-preset', str(pid))
+            active = _active(presets)
+            if len(active) >= MAX_PRESETS:
+                raise SettingsError('too-many-presets')
+            del p['archived']
+            self._write(raw, active + [p] + [x for x in presets if 'archived' in x])
+
+    def _remove_cover(self, p):
+        if p.get('cover'):
+            try:
+                os.remove(os.path.join(self.cover_dir, p['cover']))
+            except OSError:
+                pass
 
     def set_cover(self, pid, data, ext):
         """セットの画像を置く（中身の確かめは呼ぶ側。ファイル名は Python が付ける）。data=None で消す（アプリのアイコンに戻る）"""

@@ -10,7 +10,11 @@
 長いグループ（SHARDS）は、前回の各テストの所要時間（test-out/test_secs.json）で同じくらいの長さの組に分け、別々のプロセス
 （それぞれ自分の Edge・サーバー・作り物のデータ）で同時に流す（分け方は tests/conftest.py の pytest_collection_modifyitems）。
 2026-11-09 に入れた（e2e が 1本の Edge で約4分かかっていた）。-k・--coverage の時は分けない（カバレッジの結果のファイルがぶつかるため）。
-画面の比較（visual）は、決まったフォルダ（test-out/visual/_data）の作り物のデータを使い、最後にまとめを1つ作るので分けない。
+画面の比較（visual）も 2026-11-15 から分ける（1本で約80秒かかり、全体の長さを決めていた）。組ごとに別のフォルダのデータを使い、
+撮る前に画面に写るその場所の文字を基準を撮った場所（test-out/visual/_data）に置き換える（tests/visual/conftest.py）。出力のフォルダを
+空にするのとまとめ（review.png・report.html）を作るのは、ここで全部の組の前と後に1回だけ行う。
+組の数は、全体が一番短くなる所で決めた（変更前 約80秒 → 約50秒）。この PC では CPU を使い切っていて、e2e を 10組にしても変わらず、
+12組にすると読み込みの待ちの上限を超える・ソケットが足りないなどで落ちた。組を増やす前に、全体の CPU の使用率を見ること。
 
 画面には要約だけを出す（読む量を減らすため）。失敗の詳細は test-out/last.txt、全結果は test-out/summary.json。
 失敗・エラーがあった回は test-out/history/<日時>/ にも残す（新しい順に30回分）。終了コード: 0=失敗なし / 1=失敗あり
@@ -34,7 +38,7 @@ HIST = OUT / "history"
 KEEP_HISTORY = 30
 VENV_PY = ROOT / ".venv-build" / "Scripts" / "python.exe"
 COV_SRC = ["core", "serve", "app"]
-SHARDS = {"e2e": 6, "unit": 4}        # 分けて同時に流す組の数（CPU 24・GPU の PC で、全体が画面の比較の長さ＝約1分半で終わる数）
+SHARDS = {"e2e": 9, "unit": 4, "visual": 3}   # 分けて同時に流す組の数（論理 CPU 24 の PC で測って決めた。上の説明）
 ON_DEMAND = {"release"}               # 指名した時だけ流すグループ（release＝公開の直前だけの特別なテスト。tests/release/）
 SECS = OUT / "test_secs.json"          # 各テストの前回の所要時間 {"グループ/ファイル名::テスト名": 秒}（分け方に使う）
 
@@ -49,14 +53,24 @@ def groups_all():
                   if p.is_dir() and not p.name.startswith(("_", ".")) and p.name != "fixtures" and any(p.glob("test_*.py")))
 
 
+def _vislib():
+    sys.path.insert(0, str(TESTS / "visual"))
+    import vislib
+    return vislib
+
+
 def run_group(g, a):
     """グループを流す。SHARDS のグループは n 組に分けて同時に流し、結果を合わせる（秒は一番遅い組）"""
     n = SHARDS.get(g, 1) if not (a.k or a.coverage or a.no_split) else 1
     if n == 1:
         res, secs = run_piece(g, a)
         return g, res, secs, 1
+    if g == "visual":   # 出力のフォルダを空にするのは全部の組の前に1回だけ（組がそれぞれ消すと、ほかの組の画像を消す）
+        _vislib().prepare_out()
     with cf.ThreadPoolExecutor(max_workers=n) as ex:
         parts = list(ex.map(lambda i: run_piece(g, a, (i, n)), range(n)))
+    if g == "visual":   # 組ごとの結果（results.part<i>.json）を合わせて、まとめ（review.png・report.html）を1つ作る
+        _vislib().merge_parts()
     return g, [r for res, _ in parts for r in res], max(secs for _, secs in parts), n
 
 

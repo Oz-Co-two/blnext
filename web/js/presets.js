@@ -3,27 +3,37 @@
 //  - 上に並べるタブと、セットを足す小さな画面
 //  - 難しさのスライダー（セットの中の項目をまとめて変える）と、難しさ違いのセットを一度に作る小さな画面
 //  - 組のセット（ほかのセットと同じ曲を入れないセットどうし）で「作り直す」時に、組全部を交互に選び直すかを選ぶ小さな画面
+//  - アーカイブ（使わないセットをしまっておき、後で戻す。serve.py の presets/archive・presets/restore）の小さな画面
 import { api } from './api.js';
 import { t, tf } from './i18n.js';
 import { h } from './util.js';
+import { toast } from './main.js';
 
 // diff: 難しさの段階 {levels: [{id, values, setName}], setSize}（core/settings.py の DIFFICULTY。status・settings/get が返す）
 // group: 組のセット（「ほかのセットと同じ曲を入れない」がオンのセットどうし）の id。交互に選ぶ順＝易しい順（serve.py の _group_ids）
-export const P = {list: [], active: null, diff: {levels: [], setSize: 5}, group: []};
+// archived: アーカイブしたセットの数（タブの並びの「アーカイブ」のボタン）
+export const P = {list: [], active: null, diff: {levels: [], setSize: 5}, group: [], archived: 0};
 
 const ERRORS = {
   'bad-name': '名前を1〜30文字で入れてください',
   'too-many-presets': 'セットはこれ以上作れません（10個まで）',
   'last-preset': '最後のセットは消せません',
   'no-preset': 'そのセットはもうありません',
+  'too-many-archived': 'アーカイブは20個までです。要らないセットを消してからアーカイブしてください',
 };
 export const presetErr = code => t('ps.err.' + code, ERRORS[code] || code);
 
 /** サーバーからセットの並びと開いているセットを読み直す */
 export async function load(){
   const r = await api('status');
-  if(r.ok){ P.list = r.presets || []; P.active = r.activePreset; if(r.difficulty) P.diff = r.difficulty; P.group = r.group || []; }
+  if(r.ok){ P.list = r.presets || []; P.active = r.activePreset; if(r.difficulty) P.diff = r.difficulty; P.group = r.group || []; P.archived = r.archivedCount || 0; }
   return P;
+}
+
+/** セットを変える操作の応答（serve.py の _presets_state）で読み直す */
+function take(r){
+  P.list = r.presets; P.active = r.activePreset; P.group = r.group || P.group; P.archived = r.archivedCount || 0;
+  document.querySelectorAll('.presetArc').forEach(b => b.replaceWith(archiveTab(b._onPick)));
 }
 
 export const current = () => P.list.find(p => p.id === P.active) || P.list[0] || null;
@@ -36,7 +46,7 @@ export async function open(id){
 }
 
 /** セットのタブ。onPick(id) で切り替え、「＋」でセットを足す（足したら onPick(新しい id)）。extra は右端に置く物。
- *  add=false なら「＋」を出さない。
+ *  add=false なら「＋」と「アーカイブ」を出さない（アーカイブでセットを戻した・しまった時も onPick(開くセットの id)）。
  *  タブはドラッグか Alt+←→（Alt+↑↓ も。おすすめの一覧の曲と同じ作法）で並べ替えられる（presets/order。設定の presets の並び＝
  *  タブの並び・ホームの振り返りのタブの並び・全部のセットを書き込む順）。並べ替えはその場で描き直し、保存は後から送った順に届ける */
 export function tabs(onPick, extra = null, add = true){
@@ -57,8 +67,8 @@ export function tabs(onPick, extra = null, add = true){
     ondragend: dragEnd,
     onclick: async () => { if(p.id === P.active) return; await open(p.id); onPick(p.id); }}, p.name);
   // null（「＋」・右端の物が無い時）は replaceChildren に渡すと "null" の文字になるので除く
-  const fill = () => bar.replaceChildren(...[h('span', {class: 'presetLbl mute small'}, t('ps.label', 'セット')), ...P.list.map(tab), addBtn, extraBox]
-    .filter(Boolean));
+  const fill = () => bar.replaceChildren(...[h('span', {class: 'presetLbl mute small'}, t('ps.label', 'セット')), ...P.list.map(tab), addBtn,
+    add ? archiveTab(onPick) : null, extraBox].filter(Boolean));
 
   function at(e){   // 指しているタブと、その右半分か
     const b = e.target instanceof Element ? e.target.closest('.presetTab[data-preset]') : null;
@@ -310,3 +320,112 @@ export function rebuildDialog(onPick){
   document.addEventListener('keydown', onEsc);
   all.focus();
 }
+
+// ---- アーカイブ（使わないセットをしまっておき、後で戻す。2026-11-27 の利用者の要望） ----
+// アーカイブしたセットは、タブ・全部のセットを書き込む・組のセット・ホームの振り返りに出ず、ほかのセットのリストに影響しない（serve.py）。
+// 条件・画像・作ったリスト・固定した曲は残り、戻すとタブの一番後ろに出て開く。ゲームに書き込んだプレイリストのファイルには触らない
+const ARCHIVE_ERRORS = {
+  'last-preset': 'ほかに使っているセットが無いので、アーカイブできません（セットは1つ以上要ります）',
+  'too-many-presets': 'セットが10個あるので戻せません。使っていないセットをアーカイブするか消してから戻してください',
+};
+const archiveErr = code => ARCHIVE_ERRORS[code] ? t('ps.arErr.' + code, ARCHIVE_ERRORS[code]) : presetErr(code);
+
+/** タブの並びの「アーカイブ」のボタン（アーカイブしたセットの数も）。押すとアーカイブの小さな画面 */
+function archiveTab(onPick){
+  const b = h('button', {class: 'presetArc', onclick: () => archiveDialog(onPick),
+    title: t('ps.arTip', '使わないセットをしまっておき、後で戻せます（しまっている間は、ほかのセットのリストに影響しません）')},
+    t('ps.archive', 'アーカイブ'), P.archived ? h('span', {class: 'archN'}, String(P.archived)) : null);
+  b._onPick = onPick;   // 数が変わった時に作り直す（take）
+  return b;
+}
+
+/** id のセットをアーカイブする。返り値は API の応答（ok なら P を読み直してある） */
+export async function archive(id){
+  const r = await api('presets/archive', {id});
+  if(r.ok) take(r);
+  return r;
+}
+export { archiveErr };
+
+/** アーカイブの小さな画面。上に「今開いているセットをアーカイブする」、下にアーカイブしたセット（新しい順）の「戻す」「消す」。
+ *  しまった・戻した時は閉じて onPick(開くセットの id)。消した時は画面に残る */
+export function archiveDialog(onPick){
+  const close = () => { back.remove(); document.removeEventListener('keydown', onEsc); };
+  const onEsc = e => { if(e.key === 'Escape') close(); };
+  const msg = h('p', {class: 'err small', role: 'status'});
+  const listBox = h('div', {class: 'arList'}, h('p', {class: 'mute small'}, t('ps.arLoading', '読み込んでいます…')));
+  const head = h('h3', {class: 'arHead'});
+  const cur = current();
+  const lone = P.list.length <= 1;
+  const putBtn = h('button', {class: 'primary arPut', disabled: lone || !cur, onclick: async () => {
+    putBtn.disabled = true;
+    const r = await archive(cur.id);
+    if(!r.ok){ putBtn.disabled = false; msg.textContent = archiveErr(r.error); return; }
+    close();
+    onPick && onPick(P.active);
+    toast(tf('ps.arPutDone', '「{name}」をアーカイブしました。タブの「アーカイブ」から戻せます', {name: cur.name}), 'ok');
+  }}, tf('ps.arPut', '「{name}」をアーカイブする', {name: cur ? cur.name : ''}));
+  const closeBtn = h('button', {class: 'arClose', onclick: close}, t('ps.close', '閉じる'));
+  const box = h('div', {class: 'modal arDlg', role: 'dialog', 'aria-modal': 'true'},
+    h('h2', {}, t('ps.arTitle', 'アーカイブ')),
+    h('p', {class: 'small'}, t('ps.arWhat', '使わないセットをしまっておき、後で戻せます。しまっている間は、タブ・「全部のセットを書き込む」・組のセット（ほかのセットと同じ曲を入れない）・ホームの振り返りに出ず、ほかのセットのリストに影響しません。')),
+    h('p', {class: 'mute small'}, t('ps.arKeep', '条件・画像・作ったリスト・固定した曲はそのまま残ります。「戻す」とタブの一番後ろに出ます（作った時のリストのままで、今のデータで作り直すと変わる時は知らせが出ます）。ゲームに書き込んだプレイリストはそのまま残るので、要らなければゲームか BSManager で消してください。')),
+    h('div', {class: 'arNow'}, putBtn,
+      lone ? h('span', {class: 'mute small'}, t('ps.arLone', 'ほかに使っているセットが無いので、アーカイブできません')) : null),
+    head, listBox, msg,
+    h('div', {class: 'modalFoot'}, closeBtn));
+  const back = h('div', {class: 'modalBack', onclick: e => { if(e.target === back) close(); }}, box);
+  document.body.append(back);
+  document.addEventListener('keydown', onEsc);
+  (lone ? closeBtn : putBtn).focus();
+  load_();
+
+  async function load_(){
+    const r = await api('presets/archived');
+    if(!r.ok){ msg.textContent = archiveErr(r.error); return; }
+    fillList(r.archived);
+  }
+  function fillList(items){
+    head.textContent = tf('ps.arList', 'アーカイブしたセット（{n}）', {n: items.length});
+    listBox.replaceChildren(items.length ? h('ul', {class: 'arItems'}, items.map(row))
+      : h('p', {class: 'mute small arEmpty'}, t('ps.arEmpty', 'アーカイブしたセットはありません')));
+  }
+  function row(x){
+    const facts = [x.level ? levelName(x.level) : t('ps.lv.customShort', 'カスタム'),
+      x.modes.map(m => t('mode.' + m, MODE_NAMES[m] || m)).join('・'),
+      tf('ps.arSize', '{n}曲', {n: x.playlistSize})];
+    if(x.starMin || x.starMax) facts.push('★' + (x.starMin ? x.starMin : t('ps.arAuto', '自動')) + '〜' + (x.starMax || ''));
+    let armed = null;
+    const del = h('button', {class: 'small danger arDel', onclick: async () => {
+      if(!armed){   // 2回押して消す（間違えて消さないように。設定画面の「このセットを消す」と同じ）
+        del.textContent = t('ps.arDelConfirm', 'もう一度押すと消します');
+        armed = setTimeout(() => { armed = null; del.textContent = t('ps.arDel', '消す'); }, 4000);
+        return;
+      }
+      clearTimeout(armed); armed = null;
+      const r = await api('presets/delete', {id: x.id});
+      if(!r.ok){ msg.textContent = archiveErr(r.error); return; }
+      take(r);
+      msg.textContent = '';
+      fillList(r.archived);
+    }}, t('ps.arDel', '消す'));
+    const back_ = h('button', {class: 'small primary arBack', onclick: async () => {
+      const r = await api('presets/restore', {id: x.id});
+      if(!r.ok){ msg.textContent = archiveErr(r.error); return; }
+      take(r);
+      close();
+      onPick && onPick(P.active);
+      toast(tf('ps.arBackDone', '「{name}」を戻しました', {name: x.name}), 'ok');
+    }}, t('ps.arBack', '戻す'));
+    return h('li', {class: 'arItem', dataset: {preset: x.id}},
+      h('div', {class: 'arInfo'},
+        h('b', {class: 'arName'}, x.name),
+        h('div', {class: 'mute small'}, facts.join('・')),
+        h('div', {class: 'mute small'}, h('span', {class: 'when'}, tf('ps.arAt', '{t} にアーカイブ', {t: md(x.archivedAt)})),
+          x.lastExport ? [' ／ ', h('span', {class: 'when'}, tf('ps.arExp', '最後の出力 {t}', {t: md(x.lastExport)}))] : null)),
+      h('div', {class: 'arActs'}, back_, del));
+  }
+}
+
+const MODE_NAMES = {Standard: '両手', OneSaber: 'ワンセイバー'};
+const md = sec => new Date(sec * 1000).toLocaleDateString('ja-JP', {year: 'numeric', month: 'numeric', day: 'numeric'});

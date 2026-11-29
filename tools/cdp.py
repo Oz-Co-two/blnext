@@ -313,7 +313,13 @@ class App:
             # 新しいプロファイルだと同期の確認・自動のサインインが開き、ページとの接続が切れることがある（NLM で経験済み）
             "--no-first-run", "--no-default-browser-check", "--disable-sync", "--disable-extensions",
             "--disable-component-extensions-with-background-pages", "--disable-default-apps",
-            "--disable-features=msEdgeSyncConsent,msImplicitSignin,msSignInPromo,EdgeSignIn,Translate",
+            # 裏の仕事（部品の更新・通信・計測・フィッシングの確かめ）を止める。新しいプロファイルで起動するたびに動き、テストを
+            # 同時に流すと CPU を取り合っていた（2026-11-15）。描き方は変えない（画面の比較の基準はそのまま）
+            "--disable-background-networking", "--disable-component-update", "--disable-client-side-phishing-detection",
+            "--disable-domain-reliability", "--disable-breakpad", "--disable-hang-monitor", "--metrics-recording-only", "--no-pings",
+            "--disable-features=msEdgeSyncConsent,msImplicitSignin,msSignInPromo,EdgeSignIn,Translate,"
+            "msSmartScreenProtection,OptimizationHints,MediaRouter,AutofillServerCommunication,CalculateNativeWinOcclusion,"
+            "msEntityExtraction,msEdgeShoppingUI,msEdgeCollectionsFeature",
             "about:blank",
         ])
         page, end = None, time.time() + 20
