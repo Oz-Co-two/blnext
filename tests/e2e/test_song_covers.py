@@ -95,6 +95,49 @@ def test_covers_load_only_near_view(ui):
     assert ui.js(state)['waiting'] < s['waiting']      # スクロールした先も読む（上に隠れた分は読まないまま）
 
 
+# 見えない所（DOM の中だが表示の外）に、見張りの画像を n 枚置く（前に開いた長い表の、まだ見ていない曲の代わり）
+HIDDEN_WATCHED = """import('/js/util.js').then(u=>{const b=document.createElement('div');
+  b.style.cssText='position:fixed;left:0;top:30000px'; document.body.append(b);
+  for(let i=0;i<%d;i++) b.append(u.songCover(i.toString(16).padStart(40,'0')));
+  return b.querySelectorAll('img:not([src])').length;})"""
+
+
+def test_covers_load_after_many_watched(ui):
+    """見張りの画像が多くても、表を作り直した時の見える所の画像は読む（2026-11-30。表を作る途中で見張りが上限を超えると、
+    片付けが「作ったばかりでまだ入れていない画像」まで外し、似ている人の共通曲の表の上の方が空の枠のままだった）"""
+    ui.open('similar')
+    assert ui.js(HIDDEN_WATCHED % 600) == 600
+    ui.click_sel('table.list tbody tr', index=0)
+    ui.until("document.querySelectorAll('.scrollBox tbody tr').length>1")
+    ui.until("""(()=>{const b=document.querySelector('.scrollBox').getBoundingClientRect(), v=document.getElementById('main').getBoundingClientRect();
+      const im=[...document.querySelectorAll('.scrollBox img.songCover')].filter(i=>{const r=i.getBoundingClientRect();
+        return r.bottom>Math.max(b.top,v.top) && r.top<Math.min(b.bottom,v.bottom);});
+      return im.length>1 && im.every(i=>i.getAttribute('src'));})()""", what='見えている共通曲の画像が読まれる')
+
+
+def test_cover_watch_keeps_new_forgets_old(ui):
+    """作ってから入れるまでに間がある画像（await を挟む作り方）も、その間にほかの画像をたくさん作っても見えたら読む。
+    入れないまま時間がたった画像（描き直しで外れた物）は見張りをやめる（覚えたままにしない）。時刻は performance.now を進めて試す"""
+    ui.open('similar')
+    r = ui.js("""(async()=>{const u=await import('/js/util.js'); const real=performance.now.bind(performance); let skew=0;
+      performance.now=()=>real()+skew;
+      const mk=(n,base)=>Array.from({length:n},(_,i)=>u.songCover((base+i).toString(16).padStart(40,'0')));
+      const show=ims=>{const b=document.createElement('div'); b.style.cssText='position:fixed;left:0;top:0;width:700px;display:flex;flex-wrap:wrap;z-index:9999';
+        b.append(...ims); document.body.append(b);};
+      const loaded=ims=>new Promise(res=>{const end=Date.now()+5000; const t=setInterval(()=>{const ok=ims.every(i=>i.getAttribute('src'));
+        if(ok||Date.now()>end){clearInterval(t); res(ok);}},20);});
+      try{
+        const late=mk(10,1); await new Promise(res=>setTimeout(res,300));
+        mk(1500,0x1000);                       // 間にほかの画像をたくさん作る（作り直して捨てた表の代わり。入れない）
+        show(late); const lateOk=await loaded(late);
+        const old=mk(10,0x10000); skew=60000;    // 入れないまま時間がたった
+        const fresh=mk(1500,0x20000).slice(0,10);
+        show([...old,...fresh]); const freshOk=await loaded(fresh);
+        return {lateOk, freshOk, oldRead:old.filter(i=>i.getAttribute('src')).length};
+      } finally { delete performance.now; }})()""")
+    assert r == {'lateOk': True, 'freshOk': True, 'oldRead': 0}, r
+
+
 def test_covers_shrink_when_narrow(ui):
     """文字を最大にした狭いウィンドウでは小さくして、曲名の文字の幅を残す（@container main）"""
     ui.serve.SETTINGS.update({'ui_scale': 145})

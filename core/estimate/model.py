@@ -7,6 +7,7 @@ import numpy as np
 
 from . import clear as C
 from .curve import fit, time_weights
+from .. import sources
 
 # 「その pass で普通のミスの量」（FC との差の上乗せの基準。recommend.py の R1）を求める pass の幅（±）と、その幅に要る自己ベストの数
 FC_NORM_WINDOW = 0.5
@@ -213,9 +214,12 @@ def _cos(a, b):
 
 
 def build(store, settings, now):
-    """自分と比較対象の曲線・残差と、似ている人を求める。データが無ければ None"""
+    """自分と比較対象の曲線・残差と、似ている人を求める。データが無ければ None。
+    自分は store の取り先のプレイヤー（ScoreSaber の DB なら ss_player_id。core/sources.py）。ScoreSaber には挑戦の記録・
+    acc/pass/tech のレーティング・FC の精度が無いので、それを使う物（クリアの見込み・FC の上乗せの基準・譜面の pass/tech の範囲）は
+    材料が無くて None・空になり、推定では効かない"""
     s = settings.values()
-    me_row = store.q1('SELECT * FROM players WHERE player_id=? AND is_self=1', (s['player_id'],))
+    me_row = store.q1('SELECT * FROM players WHERE player_id=? AND is_self=1', (sources.player_of(s, getattr(store, 'source', 'bl')),))
     if not me_row or not me_row['country_rank']:
         return None
     my_rows = store.q('SELECT * FROM scores WHERE player_id=?', (me_row['player_id'],))

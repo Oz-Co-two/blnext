@@ -1,6 +1,6 @@
 import json
 import pytest
-from core.settings import REMOVED_KEYS, Settings, SettingsError, SPEC, check
+from core.settings import COOLDOWN_KEYS, REMOVED_KEYS, Settings, SettingsError, SPEC, check
 
 
 def test_missing_file_gives_defaults(tmp_path):
@@ -28,7 +28,8 @@ def test_hidden_items_keep_their_values(tmp_path):
 def test_only_changed_keys_are_written(tmp_path):
     s = Settings(str(tmp_path))
     s.update({'playlist_size': 12})   # セットの項目は、開いているセット（最初は p1）に入る
-    assert raw_of(tmp_path) == {'presets': [{'id': 'p1', 'name': 'スタンダード', 'values': {'playlist_size': 12}}]}
+    # lang（表示言語）だけは初期値（自動）でも書く（無い＝表示言語の前の版の設定ファイル＝日本語、と分けるため。LEGACY_LANG）
+    assert raw_of(tmp_path) == {'lang': 'auto', 'presets': [{'id': 'p1', 'name': 'スタンダード', 'values': {'playlist_size': 12}}]}
     assert s.get('playlist_size') == 12
     s.update({'country': 'us'})       # 共通の項目は直下
     assert raw_of(tmp_path)['country'] == 'us'
@@ -38,6 +39,13 @@ def test_broken_value_falls_back_to_default(tmp_path):
     (tmp_path / 'settings.json').write_text(json.dumps({'playlist_size': 'abc', 'country': 'JPN', 'top_similar': 5}), encoding='utf-8')
     v = Settings(str(tmp_path)).values()
     assert v['playlist_size'] == 15 and v['country'] == 'jp' and v['top_similar'] == 5
+
+
+def test_zero_or_range_value_in_file(tmp_path):
+    # ホームの伸ばした曲の列の幅（0＝窓に合わせる・ほかは 320〜800）。手で書き換えた範囲の外・壊れた値は 0（初期値）として読む
+    for raw, got in ((480, 480), (0, 0), (100, 0), (5000, 0), ('480', 0), (None, 0), (True, 0)):
+        (tmp_path / 'settings.json').write_text(json.dumps({'home_improved_width': raw}), encoding='utf-8')
+        assert Settings(str(tmp_path)).get('home_improved_width') == got, raw
 
 
 def test_broken_file_gives_defaults(tmp_path):
@@ -305,6 +313,121 @@ def test_archive_and_restore(tmp_path):
     assert not (tmp_path / 'covers' / 'p2.png').exists()
 
 
+# ---- クールダウンの値は、exclude_other_sets がオンのセットどうし（組。BeatLeader と ScoreSaber をまたぐ）で共通 ----
+def cool(s, pid):
+    return [s.values(pid)[k] for k in COOLDOWN_KEYS]
+
+
+DEFAULT_COOL = [3, 3, 4, 3, 4]
+
+
+def cool_sets(tmp_path):
+    """p1（BeatLeader・オン）・p2（ScoreSaber・オン）・p3（オフ）"""
+    s = Settings(str(tmp_path))
+    p2, p3 = s.add_preset('SS'), s.add_preset('C')
+    s.update({'source': 'ss'}, preset=p2)
+    for pid in ('p1', p2):
+        s.update({'exclude_other_sets': True}, preset=pid)
+    return s, p2, p3
+
+
+def test_cooldown_is_shared_in_the_group(tmp_path):
+    s, p2, p3 = cool_sets(tmp_path)
+    assert all(k in SPEC for k in COOLDOWN_KEYS) and cool(s, 'p1') == DEFAULT_COOL
+    assert [p['id'] for p in s.cooldown_group('p1')] == [p['id'] for p in s.cooldown_group(p2)] == ['p1', p2]
+    assert [(p['name'], p['source']) for p in s.cooldown_group(p2)] == [('スタンダード', 'bl'), ('SS', 'ss')]   # 取り先をまたぐ
+    assert s.cooldown_group(p3) == []
+    # どれかで変えると組の全部に（ファイルにも）。小さくする方も。オフのセットと、クールダウンでない項目は変わらない
+    s.update({'replay_gap_days': 7, 'unplayed_fail_days': 2, 'playlist_size': 9}, preset=p2)
+    assert cool(s, 'p1') == cool(s, p2) == [7, 3, 4, 2, 4] and cool(s, p3) == DEFAULT_COOL
+    assert s.values('p1')['playlist_size'] == 15
+    assert [p['values'].get('replay_gap_days') for p in raw_of(tmp_path)['presets']] == [7, 7, None]
+    s.update({'replay_gap_days': 1}, preset='p1')
+    assert s.values(p2)['replay_gap_days'] == 1
+    s.update({'replay_gap_days': 9}, preset=p3)          # オフのセットで変えても組は変わらない
+    assert s.values('p1')['replay_gap_days'] == s.values(p2)['replay_gap_days'] == 1
+    # 初期値に戻すのも組の全部（ファイルからも消える）
+    s.reset(['replay_gap_days', 'playlist_size'], preset='p1')
+    assert cool(s, 'p1') == cool(s, p2) == [3, 3, 4, 2, 4] and s.values(p3)['replay_gap_days'] == 9
+    assert s.values(p2)['playlist_size'] == 9            # ほかの項目はそのセットだけ
+    assert all('replay_gap_days' not in p['values'] for p in raw_of(tmp_path)['presets'][:2])
+
+
+def test_cooldown_when_a_set_joins_or_leaves_the_group(tmp_path):
+    s, p2, p3 = cool_sets(tmp_path)
+    s.update({'replay_gap_days': 7, 'replay_rest_weeks': 2}, preset='p1')
+    s.update({'replay_gap_days': 14, 'unplayed_fail_days': 1}, preset=p3)
+    # オンにすると、先に入っているセットの値に合わせる（長い方ではない）
+    s.update({'exclude_other_sets': True}, preset=p3)
+    assert cool(s, p3) == cool(s, 'p1') == cool(s, p2) == [7, 3, 2, 3, 4]
+    # オフにすると値は残り、その後は自分だけ。組の残りも変わらない
+    s.update({'exclude_other_sets': False}, preset=p3)
+    s.update({'replay_gap_days': 20}, preset=p3)
+    assert cool(s, p3) == [20, 3, 2, 3, 4] and cool(s, 'p1') == cool(s, p2) == [7, 3, 2, 3, 4]
+    # 同じ保存でクールダウンの項目も渡した時は、その値を組の全部に（ほかの項目は組の値）
+    s.update({'exclude_other_sets': True, 'unplayed_rest_weeks': 6}, preset=p3)
+    assert cool(s, p3) == cool(s, 'p1') == cool(s, p2) == [7, 3, 2, 3, 6]
+    # 外れるのと一緒に変えた値は自分だけ。「初期値に戻す」でオフに戻った時も
+    s.update({'exclude_other_sets': False, 'replay_gap_days': 1}, preset=p2)
+    s.reset(['exclude_other_sets', 'replay_gap_days'], preset=p3)
+    assert cool(s, p2)[0] == 1 and cool(s, p3)[0] == 3 and cool(s, 'p1') == [7, 3, 2, 3, 6]
+    # 組がそのセット1つだけ: 共通のセットは無い。最初にオンにしたセットは自分の値のまま
+    assert s.cooldown_group('p1') == []
+    s.update({'exclude_other_sets': False}, preset='p1')
+    s.update({'exclude_other_sets': True}, preset=p2)
+    assert cool(s, p2)[0] == 1 and s.cooldown_group(p2) == []
+
+
+def test_cooldown_of_archived_and_added_sets(tmp_path):
+    s, p2, p3 = cool_sets(tmp_path)
+    s.update({'replay_gap_days': 7}, preset='p1')
+    s.archive_preset(p2, 1700000000)
+    assert s.cooldown_group('p1') == []
+    s.update({'replay_gap_days': 2, 'replay_streak_days': 0}, preset='p1')
+    archived = {p['id']: p['values'] for p in s.presets(archived=True)}
+    assert archived[p2]['replay_gap_days'] == 7          # アーカイブ中のセットの値は変わらない
+    s.restore_preset(p2)                                 # 戻すと組の今の値になる（長い方にそろえるのではない）
+    assert cool(s, p2) == cool(s, 'p1') == [2, 0, 4, 3, 4]
+    # 写して足したセット（オンも写る）・難しさ違いのセット（オフのセットを写しても、組に入るので組の値）
+    p4 = s.add_preset('写し', copy_from='p1')
+    assert cool(s, p4) == cool(s, 'p1') and len(s.cooldown_group(p4)) == 3
+    s.update({'replay_gap_days': 30}, preset=p3)
+    for pid in s.add_difficulty_presets(p3, ['steady', 'challenge'], 5):
+        assert cool(s, pid) == [2, 0, 4, 3, 4]
+    assert s.values(p3)['replay_gap_days'] == 30 and cool(s, 'p1') == [2, 0, 4, 3, 4]
+    # 組が無い時に作った難しさ違いのセットは、写したセットの値（どれも同じ）
+    t = Settings(str(tmp_path / 'b'))
+    t.update({'replay_gap_days': 8})
+    ids = t.add_difficulty_presets('p1', ['steady', 'standard', 'challenge'], 5)
+    assert [cool(t, pid)[0] for pid in ids] == [8, 8, 8]
+    # オフのままアーカイブしたセットは、戻しても自分の値
+    s.archive_preset(p3, 1700000001)
+    s.restore_preset(p3)
+    assert s.values(p3)['replay_gap_days'] == 30
+
+
+def test_uneven_cooldown_in_old_files(tmp_path):
+    """前の版の設定ファイルで組の中の値が食い違っている時は、項目ごとに休みが長くなる方にそろえて読む（0 は「効かない」）。
+    次に書く時にファイルに残る。オフ・アーカイブしたセットの値は見ない・変えない"""
+    on = lambda **v: {'exclude_other_sets': True, **v}
+    (tmp_path / 'settings.json').write_text(json.dumps({'presets': [
+        {'id': 'p1', 'name': 'A', 'values': on(replay_gap_days=7, replay_streak_days=0, replay_rest_weeks=2, unplayed_fail_days=0)},
+        {'id': 'p2', 'name': 'B', 'values': on(source='ss', replay_streak_days=5, unplayed_fail_days=0, unplayed_rest_weeks=0)},
+        {'id': 'p3', 'name': 'C', 'values': {'replay_gap_days': 30, 'replay_streak_days': 1}},
+        {'id': 'p4', 'name': 'D', 'archived': 5, 'values': on(replay_gap_days=20)}]}), encoding='utf-8')
+    s = Settings(str(tmp_path))
+    assert cool(s, 'p1') == cool(s, 'p2') == [7, 5, 4, 0, 4]   # 全部 0 なら 0・0 と初期値（4週）なら 4週
+    assert cool(s, 'p3')[:2] == [30, 1] and s.presets(archived=True)[0]['values']['replay_gap_days'] == 20
+    assert raw_of(tmp_path)['presets'][1]['values'] == on(source='ss', replay_streak_days=5, unplayed_fail_days=0, unplayed_rest_weeks=0)
+    s.update({'playlist_size': 9}, preset='p3')
+    raw = {p['id']: p['values'] for p in raw_of(tmp_path)['presets']}
+    assert [raw['p2'].get(k) for k in COOLDOWN_KEYS] == [7, 5, None, 0, 4] and raw['p1']['replay_rest_weeks'] == 4
+    assert raw['p3'] == {'replay_gap_days': 30, 'replay_streak_days': 1, 'playlist_size': 9}
+    # そろえた後は、短い方へも変えられる（読む時にまた長い方へ戻らない）
+    s.update({'replay_gap_days': 0, 'unplayed_rest_weeks': 0}, preset='p2')
+    assert cool(s, 'p1') == cool(s, 'p2') == [0, 5, 4, 0, 0]
+
+
 def test_archive_limits(tmp_path):
     """アーカイブは使っているセットの上限（10）とは別に数える（20 まで）。使っているセットが 10 なら戻せない"""
     from core.settings import MAX_ARCHIVED, MAX_PRESETS
@@ -426,6 +549,16 @@ def test_reset_removes_keys(tmp_path):
     ('ui_scale', 120, False),             # 決めた段階だけ
     ('ui_scale', True, False),            # True は 1 と等しいが受けない
     ('ui_scale', '115', False),
+    ('home_improved_width', 0, True),     # 0 は窓に合わせる（範囲の外でも受ける＝zero）
+    ('home_improved_width', 320, True),
+    ('home_improved_width', 800, True),
+    ('home_improved_width', 600.0, True),
+    ('home_improved_width', 319, False),  # 0 のほかは 320〜800 だけ
+    ('home_improved_width', 801, False),
+    ('home_improved_width', -1, False),
+    ('home_improved_width', 0.5, False),
+    ('home_improved_width', False, False),   # False は 0 と等しいが受けない
+    ('home_improved_width', '400', False),
 ])
 def test_check(key, value, ok):
     if ok:
@@ -433,3 +566,19 @@ def test_check(key, value, ok):
     else:
         with pytest.raises(SettingsError):
             check(key, value)
+
+
+def test_source_and_scoresaber_player(tmp_path):
+    # ScoreSaber 対応（2026-12-09）: 取り先はセットごと（初期値 bl）、ScoreSaber のプレイヤーは全部のセットで共通
+    s = Settings(str(tmp_path))
+    assert s.values()['source'] == 'bl' and s.values()['ss_player_id'] == ''
+    p2 = s.add_preset('B', copy_from='p1')
+    s.update({'source': 'ss'}, preset=p2)
+    s.update({'ss_player_id': '76561190000000001'})
+    assert s.values('p1')['source'] == 'bl' and s.values(p2)['source'] == 'ss'
+    assert s.values('p1')['ss_player_id'] == s.values(p2)['ss_player_id'] == '76561190000000001'
+    for k, v in (('source', 'xx'), ('ss_player_id', 'abc'), ('ss_player_id', '1' * 25)):
+        with pytest.raises(SettingsError):
+            s.update({k: v})
+    s.update({'ss_player_id': ''})   # 空＝ScoreSaber を使わない
+    assert s.values()['ss_player_id'] == ''

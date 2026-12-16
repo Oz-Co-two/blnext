@@ -5,15 +5,31 @@ import threading, time
 from collections import OrderedDict
 
 from . import model as M, recommend as R
+from .. import sources
 
+# source（データの取り先。ScoreSaber 対応）も入れる: 取り先が違うセットは別の DB・別の人なので、似ている人の画面のタブも分かれる。
+# player_id は取り先のプレイヤー（ScoreSaber のセットは ss_player_id の値。model_key）
 MODEL_KEYS = ('player_id', 'pool_above', 'pool_below', 'pool_max', 'min_scores', 'self_half_life_days', 'min_overlap', 'overlap_shrink',
-              'top_similar')
+              'top_similar', 'source')
 EST_KEYS = ('min_similar_on_map', 'self_weight', 'similar_prior', 'fc_gap_factor', 'stall_play_count', 'stall_days',
             'beyond_star_factor', 'clear_factor', 'unplayed_pass_drop', 'unplayed_tech_drop', 'acc_cap_margin')
 KEEP = 6   # ためておく組の数（セットの数より少し多めに。古い物から捨てる）
 
 
+def _key_str(v):
+    """鍵の中の1つの値。1 と 1.0 は同じにする（設定は 3.0 を 3 と読むが、初期値に 1.0 と書いた項目があると文字が違ってしまう）"""
+    return str(int(v)) if isinstance(v, float) and v.is_integer() else str(v)
+
+
+def model_key(values):
+    """曲線・残差・似ている人（model.build）に効く設定の値の組（values は1つのセットから見た全項目の値）。Engine はこの組ごとに
+    model をためて、同じ組のセットどうしで共有する。似ている人の画面のタブも、この組でセットをまとめる（serve.py の _similar_groups）"""
+    v = {**values, 'player_id': sources.player_of(values), 'source': sources.of(values)}
+    return tuple(_key_str(v[k]) for k in MODEL_KEYS)
+
+
 class Engine:
+    """store の取り先（store.source）のデータで推定する。ScoreSaber は別の Engine（serve.py の SS_ENGINE）で、セットの source で選ぶ"""
     def __init__(self, store, settings):
         self.store, self.settings = store, settings
         self._lock = threading.Lock()
@@ -38,8 +54,8 @@ class Engine:
             # 計算を待っている間に取得が終わった時、その呼び出しが新しいデータで作った結果を、待つ前の古い印で全部捨てて作り直した
             s = (settings or self.settings).values()
             dk = self._data_key()
-            mkey = tuple(str(s[k]) for k in MODEL_KEYS)
-            ekey = mkey + tuple(str(s[k]) for k in EST_KEYS)
+            mkey = model_key(s)
+            ekey = mkey + tuple(_key_str(s[k]) for k in EST_KEYS)
             if dk != self._dk:   # データが変わったら全部作り直す
                 self._models.clear()
                 self._ests.clear()

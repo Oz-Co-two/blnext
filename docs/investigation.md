@@ -69,6 +69,20 @@
 - リプレイ: `https://replay.beatleader.com/?scoreId=<スコアのID>`（公式の viewer・BeatLeader/BeatSaber-Web-Replays の README）。
   スコアの ID は `/player/{id}/scores` の各スコアの `id`。`?time=`（ミリ秒）・`?speed=`（%）も付けられる。
 
+- 1曲の自分のスコア: `GET https://api.beatleader.com/score/{プレイヤーID}/{hash}/{難易度の名前 ExpertPlus など}/{モードの名前 Standard など}`（2026-12-16）。ランクかどうかに関係なく返る。
+  200 の本体は `{id, replay: "https://cdn.replays.beatleader.com/….bsor", …}`、スコアか譜面が無ければ 404（本体は空）。
+
+### ScoreSaber のリプレイのページ（2026-12-16）
+
+それまで「ScoreSaber にはリプレイのページが無い」としていたのは誤りだった。
+
+- 公式のビューアー: `https://watch.scoresaber.com/?scoreId=<スコアのID>`（公式サイトの公開コード ScoreSaber/website の `src/shared/arcviewer-url.ts`・`src/modules/scores/replay-dialog.tsx` で確かめ、
+  ブラウザで再生の画面まで出た）。
+- **リプレイが残っていないスコアが多い**（見た3譜面で、2025年以前のスコアは全部 `hasReplay: false`、2026年は true と false が混ざる。保管は枠つきで、後から消えることもある）。
+  見られるかは、出す時に確かめる必要がある。
+- 1曲の自分のスコア: `GET https://scoresaber.com/api/v2/players/{id}/scores/hash/{hash}/{mode}/{difficulty}`。ランクかどうかに関係なく返る。`mode` は `SoloStandard` の形（`Standard` だと 404）、
+  `difficulty` は数字（1・3・5・7・9）、hash は大文字・小文字のどちらでもよい。200 の本体は直に `{id, hasReplay, …}`、スコアか譜面が無ければ 404。
+
 ### リプレイの頭（JD）（2026-10-17）
 
 - 自分のスコアの応答（`/player/{id}/scores`）にも、アテンプト（`scoresstats`）にも、JD（ジャンプの距離）・RT は**無い**。

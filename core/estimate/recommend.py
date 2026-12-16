@@ -4,7 +4,7 @@ from statistics import NormalDist
 
 import numpy as np
 
-from . import clear as C
+from . import clear as C, sspp
 from .ppcalc import pp_func_of_row, WEIGHT_BASE
 
 FC_GAP_MIN = 0.005      # FC していた場合の精度との差のうち、その pass で普通の量より多い分がこれ以上なら「ミスで落とした曲」
@@ -216,9 +216,14 @@ def beyond_drop(model, s):
 
 
 def estimate(store, model, settings, now):
-    """ランク譜面ごとの推定。返り値は候補の dict の並び（並び順の値 score の高い順）"""
+    """ランク譜面ごとの推定。返り値は候補の dict の並び（並び順の値 score の高い順）。
+    ScoreSaber の DB（store.source が 'ss'）は PP を ScoreSaber の式（sspp.py）で求める。ScoreSaber の譜面には acc/pass/tech の
+    レーティング・自分のスコアには FC の精度・挑戦の記録が無いので、それを使う直し（R1・R2・R3・R5・クリアの見込み・未クリア）は
+    材料が無くて効かない（どれも「無ければ何もしない」形）。総PP の重み（0.965）は同じ"""
     s = settings.values()
     me = model.me
+    ss = getattr(store, 'source', 'bl') == 'ss'
+    pp_of_row = sspp.pp_func_of_row if ss else pp_func_of_row
     lbs = store.q('SELECT * FROM leaderboards WHERE status=3')   # モードの絞り込みは組み立て（assemble.py）で行う
     lb_by = {l['leaderboard_id']: l for l in lbs}
     attempts = {}
@@ -257,7 +262,7 @@ def estimate(store, model, settings, now):
 
     out = []
     for lb in lbs:
-        if not lb['stars'] or lb['acc_rating'] is None:
+        if not lb['stars'] or (lb['acc_rating'] is None and not ss):   # BeatLeader はレーティングが無いと PP を求められない
             continue
         lid = lb['leaderboard_id']
         if me.curve is None:
@@ -358,7 +363,7 @@ def estimate(store, model, settings, now):
         if played and _stalled(row, attempts.get(lid, []), now, s):
             conf *= 0.5
             flags.append('stall')
-        pp_at = pp_func_of_row(lb)
+        pp_at = pp_of_row(lb)
         est_pp = pp_at(est)
         cur_pp = (row['pp'] or 0.0) if played else 0.0
         # その日のうちにクリアできる見込み（前にクリアした曲は高め・最後にクリアした後にクリアできなかった日が続いている曲は低め）。
@@ -408,7 +413,7 @@ def estimate(store, model, settings, now):
             'peak_ebpm': lb['peak_ebpm'], 'tags': lb['tags'],
             'acc_rating': lb['acc_rating'], 'pass_rating': lb['pass_rating'], 'tech_rating': lb['tech_rating'],
             'best_acc': row['acc'] if played else None, 'best_pp': cur_pp if played else None,
-            'best_time': row['timeset'] if played else None, 'replay': bool(played and row.get('score_id')),
+            'best_time': row['timeset'] if played else None,
             # 自己ベストのプレイの詳しい情報（開いた欄に出す。JD はリプレイの頭から読む＝serve.py が足す）
             'score_id': row.get('score_id') if played else None, 'replay_url': row.get('replay_url') if played else None,
             'best_mods': row['modifiers'] if played else None, 'best_fc': bool(row['full_combo']) if played else None,

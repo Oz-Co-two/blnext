@@ -11,11 +11,16 @@
 #  - 範囲から外れた人のデータは消さない（戻ってきた時に差分だけで済むように）
 #  - PP の式・★が変わった時（アプリの式を直した版の最初の取得・BeatLeader 側のリウェイト）は、譜面・自分・比較対象を全部取り直す
 #    （古い式の PP・古い★を新しい物と混ぜて曲線や総PP を作らないため。_refetch_all）
+#  - ScoreSaber（設定の ss_player_id がある時だけ）は、BeatLeader の自分のプロフィールが取れた後に別のスレッドで始めて、BeatLeader と並べて取る
+#    （ss_refresh.py。保存は ScoreSaber の DB で、BeatLeader の DB には書かない。サーバーも通信の口も別なので、それぞれの要求の数・間隔・
+#    同時の数・中の順は、並べても変わらない）。全曲データは BeatLeader の取得が取っている物を待って使い回す（_shared_details）。
+#    両方が終わってから「終わった」にする。どちらかが途中で失敗しても、もう片方は最後まで取る（ScoreSaber の失敗は警告 ss）。「やめる」は両方止める
 import logging, math, threading, time
 from concurrent.futures import ThreadPoolExecutor
 
 from . import beatleader as bl, song_details as sd
 from .http import Cancelled, NetError, MAX_CONCURRENCY
+from .ss_refresh import SSRefresh
 from .. import review
 from ..estimate import ppcalc
 from ..estimate.clear import ATTEMPT_DAYS
@@ -47,10 +52,11 @@ def _day(ts):
 
 
 def _load_song_details(opener, user_agent, etag, cancelled):
-    """全曲データを取って読む → ((作成の時刻, ランク譜面) か、前と同じ（304）なら None, ETag)。取れない・読めなければ sd.Unavailable"""
+    """全曲データを取って読む → (sd.Parsed（BeatLeader と ScoreSaber のランク譜面）か、前と同じ（304）なら None, ETag)。
+    取れない・読めなければ sd.Unavailable"""
     t0 = time.monotonic()
     gz, etag = sd.fetch(opener, user_agent, etag, cancelled)
-    out = sd.parse(gz) if gz is not None else None
+    out = sd.parse_all(gz) if gz is not None else None
     log.info('song details %s %.1fs', 'not modified' if gz is None else '%dB' % len(gz), time.monotonic() - t0)
     return out, etag
 
@@ -83,6 +89,17 @@ class _SongDetailsPrefetch:
             raise self._err
         return self._out
 
+    def shared(self, cancel_event):
+        """ScoreSaber の取得が受け取る: 終わるまで待って (sd.Parsed, ETag)。前と同じ（304）で中身が無い・取れなかった・stop() でやめた時は
+        None（ScoreSaber が自分の ETag で取る）。待つ間に中止されたら Cancelled"""
+        try:
+            out = self.result(cancel_event)
+        except Exception:
+            if cancel_event.is_set():
+                raise Cancelled()
+            return None
+        return out if out[0] is not None else None
+
     def stop(self):
         self._stop.set()
 
@@ -100,22 +117,32 @@ def pool_pages(rank, above, below, target=None, page_size=bl.PLAYERS_PAGE):
 
 
 class Refresher:
-    def __init__(self, store, settings, client_factory, on_finish=None):
+    def __init__(self, store, settings, client_factory, on_finish=None, ss_store=None, ss_client_factory=None):
         """on_finish: 取得が終わった後（中止・失敗の時も。取得済みの分でデータは変わりうる）に、終わったと知らせてから同じスレッドで呼ぶ
-        関数（serve.py が推定を先に作っておく。warm_engine）"""
+        関数（serve.py が推定を先に作っておく。warm_engine）。
+        ss_store・ss_client_factory: ScoreSaber の DB（か、DB を返す関数）と通信の口（ss_refresh.py。どちらかが無ければ ScoreSaber は取らない）"""
         self.store, self.settings, self.client_factory = store, settings, client_factory
+        self.ss_store, self.ss_client_factory = ss_store, ss_client_factory
         self.on_finish = on_finish
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()       # 取得を始める所（2重に始めない）
+        self._st_lock = threading.RLock()   # 進み具合・警告・知らせ（BeatLeader と ScoreSaber の2つのスレッドが書き、画面が読む）
         self._client = None
+        self._ss_client = None
+        self._ss_thread = None   # 並べて動かしている ScoreSaber の取得（_start_ss）
+        self._ss_pid = None      # この回に ScoreSaber を取ったプレイヤー（_finish_ss が、途中で選んだ・変えた人か見る）
         self._public = None   # 今の取得で読んだ統計の公開の印（_do が入れる）
         self._pre = None      # 取り始めた全曲データ（_SongDetailsPrefetch。_update_maps が受け取る）
+        self._details = None  # 同じ物（ScoreSaber の取得が受け取る。_update_maps が受け取った後も、取得が終わるまで残す）
+        self._ss_state = None
         self._state = self._blank()
 
     @staticmethod
     def _blank():
         # notices: 失敗ではない知らせ（reweight＝BeatLeader 側で PP・★が変わったので全部取り直した、
         #          pp-formula＝アプリの PP の式が BeatLeader と合わない＝推定の PP がずれている。アプリの更新が要る）
-        return {'running': False, 'phase': '', 'done': 0, 'total': 0, 'error': None, 'warnings': [], 'notices': [],
+        # phase・done・total は BeatLeader の分。blRunning は BeatLeader の分がまだ動いているか（終わって ScoreSaber だけの間は False）。
+        # ScoreSaber の分は progress() の ss（{phase, done, total, skipped}。動いていなければ None＝_ss_state）
+        return {'running': False, 'blRunning': False, 'phase': '', 'done': 0, 'total': 0, 'error': None, 'warnings': [], 'notices': [],
                 'startedAt': None, 'finishedAt': None, 'cancelled': False, 'requests': 0, 'skipped': 0}
 
     # ---- 外から ----
@@ -123,9 +150,7 @@ class Refresher:
         with self._lock:
             if self._state['running']:
                 return self.progress()
-            self._state = self._blank()
-            self._state.update(running=True, startedAt=now())
-            self._client = self.client_factory()
+            self._begin()
             threading.Thread(target=self._run, name='refresh', daemon=True).start()
         return self.progress()
 
@@ -136,53 +161,87 @@ class Refresher:
         return self.progress()
 
     def progress(self):
-        st = dict(self._state)
-        st['warnings'] = list(st['warnings'])
-        st['notices'] = list(st['notices'])
+        with self._st_lock:
+            st = dict(self._state)
+            st['warnings'] = list(st['warnings'])
+            st['notices'] = list(st['notices'])
+            st['ss'] = dict(self._ss_state) if self._ss_state else None
         if self._client is not None:
-            st['requests'] = self._client.requests
+            st['requests'] = self._client.requests + (self._ss_client.requests if self._ss_client is not None else 0)
         return st
 
     def run_sync(self):
-        """テスト・コマンドライン用: その場で最後まで動かして進捗（結果）を返す"""
+        """テスト・コマンドライン用: その場で（ScoreSaber の分も）最後まで動かして進捗（結果）を返す"""
         with self._lock:
-            self._state = self._blank()
-            self._state.update(running=True, startedAt=now())
-            self._client = self.client_factory()
+            self._begin()
         self._run()
         return self.progress()
 
+    def _begin(self):
+        with self._st_lock:
+            self._state = {**self._blank(), 'running': True, 'blRunning': True, 'startedAt': now()}
+            self._ss_state = None
+        self._new_clients()
+
+    def _new_clients(self):
+        """この回の通信の口。ScoreSaber の口は BeatLeader の口と中止の印を分け合う（「やめる」で両方止まる）"""
+        self._client = self.client_factory()
+        self._ss_client = None
+        if self.ss_store is not None and self.ss_client_factory is not None:
+            self._ss_client = self.ss_client_factory()
+            self._ss_client.cancel_event = self._client.cancel_event
+
     # ---- 中身 ----
+    def _set(self, **kw):
+        with self._st_lock:
+            self._state.update(kw)
+
     def _phase(self, name, total=0):
-        self._state.update(phase=name, done=0, total=total)
+        self._set(phase=name, done=0, total=total)
+
+    def _ss_phase(self, name, total=0):
+        """ScoreSaber の分の段階（BeatLeader の分とは別に持つ。件数は _ss_progress）"""
+        with self._st_lock:
+            self._ss_state = {'skipped': 0, **(self._ss_state or {}), 'phase': name, 'done': 0, 'total': total}
+
+    def _ss_progress(self, **kw):
+        with self._st_lock:
+            if self._ss_state is not None:
+                self._ss_state.update(kw)
 
     def _warn(self, code, detail=''):
-        self._state['warnings'].append({'code': code, 'detail': str(detail)[:200]})
+        with self._st_lock:
+            self._state['warnings'].append({'code': code, 'detail': str(detail)[:200]})
 
     def _notice(self, code, detail=''):
         log.info('notice %s %s', code, detail)
-        if not any(n['code'] == code for n in self._state['notices']):   # 自分のスコアを取り直した回は同じ知らせが2回出うる
-            self._state['notices'].append({'code': code, 'detail': str(detail)[:200]})
+        with self._st_lock:
+            if not any(n['code'] == code for n in self._state['notices']):   # 自分のスコアを取り直した回は同じ知らせが2回出うる
+                self._state['notices'].append({'code': code, 'detail': str(detail)[:200]})
 
     def _run(self):
         # 取得の回は時刻（秒）で区別する（player_snapshots の run_at）。同じ秒に2回取得しても前の回を上書きしないよう、必ず前回より後にする
         run_at = max(now(), int(self.store.meta('last_run_started') or 0) + 1)
         self.store.set_meta('last_run_started', run_at)
+        self._ss_thread = self._ss_pid = self._details = None
         try:
             self._do(run_at)
         except Cancelled:
-            self._state['cancelled'] = True
+            self._set(cancelled=True)
         except NetError as e:
-            self._state['error'] = e.code
+            self._set(error=e.code)
         except Exception as e:   # 想定外の失敗もアプリは止めない（前回までのデータで続ける）
             log.exception('refresh failed')
-            self._state['error'] = 'internal'
+            self._set(error='internal')
             self._warn('internal', '%s: %s' % (type(e).__name__, e))
         finally:
-            if self._pre is not None:   # 使う前に止まった（中止・失敗）: 取りかけの全曲データをやめる
+            self._set(blRunning=False)
+            self._finish_ss()   # BeatLeader が失敗していても、ScoreSaber は最後まで取る（中止なら両方すぐ止まる）
+            # 使う前に止まった（中止・失敗）: 取りかけの全曲データをやめる。ScoreSaber がまだ待っているかもしれないので、その終わりを待ってから
+            if self._pre is not None:
                 self._pre.stop()
-                self._pre = None
-            self._state.update(running=False, finishedAt=now())
+            self._pre = self._details = None
+            self._set(running=False, finishedAt=now())
         if self.on_finish is not None:   # 画面には終わったと見せてから（ホームの描き直しを待たせない）
             try:
                 self.on_finish()
@@ -193,7 +252,7 @@ class Refresher:
         s = self.settings.values()
         pid = s['player_id']
         if not pid:
-            self._state['error'] = 'no-player'
+            self._set(error='no-player')
             return
         c, st = self._client, self.store
 
@@ -203,7 +262,7 @@ class Refresher:
             me = bl.player(c, pid)
         except NetError as e:
             if e.code == 'http-404':
-                self._state['error'] = 'player-not-found'
+                self._set(error='player-not-found')
                 return
             raise
         public = me.pop('stats_public', None)   # 統計を公開しているか（None＝分からない）
@@ -229,7 +288,9 @@ class Refresher:
         if full:
             self._refetch_all()
         # 全曲データ（BeatLeader とは別のサーバー）を取り始める。使うのは 5.（まだ届いていなければそこで待つ）
-        self._pre = self._prefetch_song_details(run_at)
+        self._pre = self._details = self._prefetch_song_details(run_at)
+        # ScoreSaber（BeatLeader とは別のサーバー・別の DB）もここから並べて取る
+        self._start_ss()
 
         # 2. 国内ランキング（自分の上下と目標順位のページ）
         pages = pool_pages(me['country_rank'], s['pool_above'], s['pool_below'], s['target_country_rank'])
@@ -290,6 +351,56 @@ class Refresher:
         st.set_meta('last_run_at', run_at)          # 最後まで取得できた回（起動時の自動の取得はここからの時間で決める）
         st.set_meta('last_run_player', pid)
 
+    # ---- ScoreSaber（別のスレッドで BeatLeader と並べて取る） ----
+    def _start_ss(self):
+        """ScoreSaber の取得を別のスレッドで始める（_finish_ss が終わりを待つ）。ss_player_id が無ければ何もしない"""
+        if not self.settings.values().get('ss_player_id') or self._ss_client is None:
+            return
+        self._ss_phase('ssSelf')   # スレッドが動き出す前から、画面に両方を出す
+        self._ss_thread = threading.Thread(target=self._do_ss, name='refresh-ss', daemon=True)   # アプリを閉じる時に待たない
+        self._ss_thread.start()
+
+    def _finish_ss(self):
+        """並べて取っている ScoreSaber の終わりを待つ（_do_ss は何があっても終わり、待つ所はどこも中止・時間切れで抜ける）。取得の途中で
+        ScoreSaber のプレイヤーを選んだ・変えた時は、その人の分をこの回で続けて取る（BeatLeader が失敗・中止なら取らない）"""
+        if self._ss_thread is not None:
+            self._ss_thread.join()
+        try:
+            with self._st_lock:
+                ok = self._state['error'] is None and not self._state['cancelled']
+            if ok and (self.settings.values().get('ss_player_id') or None) != self._ss_pid:
+                self._do_ss()
+        except Exception:
+            log.exception('scoresaber refresh after BeatLeader failed')
+
+    def _do_ss(self):
+        """ScoreSaber の取得（ss_refresh.py）。ss_player_id が無い・ScoreSaber の DB が無ければ何もしない。失敗は警告にして
+        BeatLeader の結果は残す。例外は外に出さない（別のスレッドで動くので、ここで受けて進み具合に書く）"""
+        try:
+            pid = self.settings.values().get('ss_player_id')
+            if not pid or self._ss_client is None:
+                return
+            self._ss_pid = pid
+            self._ss_phase('ssSelf')
+            store = self.ss_store() if callable(self.ss_store) else self.ss_store   # serve.py は使う時に開く（関数で渡す）
+            SSRefresh(self, store, self._ss_client, self.settings, self._shared_details).run()
+        except Cancelled:
+            self._set(cancelled=True)
+        except NetError as e:
+            self._warn('ss', e.code)
+        except Exception as e:
+            log.exception('scoresaber refresh failed')
+            self._warn('ss', 'internal %s: %s' % (type(e).__name__, e))
+        finally:
+            with self._st_lock:
+                self._ss_state = None
+
+    def _shared_details(self):
+        """BeatLeader の取得がこの回に取っている全曲データを、届くまで待って受け取る → (sd.Parsed, ETag)。BeatLeader が今回は確かめない・
+        前と同じ（304）・失敗の時は None（ScoreSaber が自分の ETag で取る）。BeatLeader の取得が途中で失敗していても受け取れる"""
+        pre = self._details
+        return None if pre is None else pre.shared(self._ss_client.cancel_event)
+
     def _maps_check(self, run_at):
         """今回、全曲データでランク譜面の変化を確かめるか（1日1回まで。初回・全部取り直し・設定のボタンの後はいつも）と、送る ETag
         （必ず取る時は比べる元が要るので送らない＝前と同じでも読む）"""
@@ -327,7 +438,7 @@ class Refresher:
                     pre.stop()
                 parsed, etag = _load_song_details(c._open, c.user_agent, want, c.cancel_event.is_set)
             if parsed is not None:
-                as_of, ranked = parsed
+                as_of, ranked = parsed.scrape, parsed.bl
             usable = run_at - as_of < MAPS_FALLBACK
         except sd.Unavailable as e:
             log.info('song details unavailable: %s', e)

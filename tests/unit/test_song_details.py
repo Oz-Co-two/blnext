@@ -19,6 +19,20 @@ def test_parse_only_beatleader_ranked():
     assert ranked == {(H1, 'Standard', 'ExpertPlus'): 6.12, (H1, 'OneSaber', 'Expert'): 5.0}
 
 
+def test_parse_all_also_reads_scoresaber():
+    # ScoreSaber のランク（rankedStates の 1）の曲は、ScoreSaber の★（項目 4）と譜面の特徴も読む。BeatLeader の分は parse と同じ
+    songs = [(H1, 3, [(1, 4, 612, {4: 530, 6: 1650, 7: 2, 8: 700, 9: 4})], {4: 1600000000, 6: 140}),
+             (H2, 1, [(1, 4, 700), (1, 3, 0, {4: 455, 8: 300})]),
+             (H3, 2, [(1, 4, 800, {4: 999})])]   # BeatLeader だけのランクの ScoreSaber の★は入れない
+    p = sd.parse_all(song_details_gz(songs, 99))
+    assert p.scrape == 99 and p.bl == {(H1, 'Standard', 'ExpertPlus'): 6.12, (H3, 'Standard', 'ExpertPlus'): 8.0}
+    assert p.ss == {(H1, 'Standard', 'ExpertPlus'): 5.3, (H2, 'Standard', 'Expert'): 4.55}
+    assert p.info[(H1, 'Standard', 'ExpertPlus')] == {'notes': 700, 'njs': 16.5, 'bombs': 2, 'walls': 4, 'duration': 140,
+                                                      'upload_time': 1600000000}
+    assert p.info[(H2, 'Standard', 'Expert')]['duration'] == 1   # 曲の長さが無い時は SongProto の既定
+    assert sd.parse(song_details_gz(songs, 99)) == (99, p.bl)
+
+
 @pytest.mark.parametrize('gz', [b'', b'not gzip', gzip.compress(b'\x08'), gzip.compress(b'\xff' * 20),
                                 song_details_gz(SONGS, 1, version=4), song_details_gz([], 1)])
 def test_parse_broken_is_unavailable(gz):

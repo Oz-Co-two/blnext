@@ -1,4 +1,5 @@
-# SQLite の DB（data/blnext.db）。取得したデータ・計算結果・出力の記録をすべて入れる（docs/spec.md の「データ保存」）。
+# SQLite の DB（data/blnext.db。ScoreSaber の分は同じ形の data/blnext-ss.db＝Store(source='ss')）。取得したデータ・計算結果・
+# 出力の記録をすべて入れる（docs/spec.md の「データ保存」「ScoreSaber 対応」）。
 #  - DB の版（meta.schema_version）を持ち、起動時に足りない変更（MIGRATIONS）を順に当てる。変更は足すだけ（並びを変えない）
 #  - WAL モード。書き込みはトランザクションでまとめ、取得の途中で閉じても壊れないようにする
 #  - 接続は1つを複数のスレッドで使い、Store のロックで順番にする（取得のスレッドと API のスレッドが同時に触るため）
@@ -148,8 +149,12 @@ MIGRATIONS = [
 
 
 class Store:
-    def __init__(self, path):
+    def __init__(self, path, source='bl'):
+        """source はデータの取り先（'bl'＝BeatLeader の data/blnext.db・'ss'＝ScoreSaber の data/blnext-ss.db。core/sources.py）。
+        表の形はどちらも同じ。ScoreSaber の DB には meta の source に 'ss' を書いておく（接続だけを持つ所が取り先を知るため。
+        sources.source_of_conn）"""
         self.path = path
+        self.source = source
         if path != ':memory:':
             os.makedirs(os.path.dirname(path), exist_ok=True)
         self.lock = threading.RLock()
@@ -160,6 +165,8 @@ class Store:
             self.conn.execute('PRAGMA synchronous=NORMAL')
             self.conn.execute('PRAGMA foreign_keys=OFF')
             self._migrate()
+            if source != 'bl' and self.meta('source') != source:
+                self.set_meta('source', source)
 
     def close(self):
         with self.lock:

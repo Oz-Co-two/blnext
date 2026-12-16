@@ -8,6 +8,10 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, 'tests', '_lib'))
 os.environ.setdefault('BLN_DATA_DIR', tempfile.mkdtemp(prefix='bln-test-'))
 os.environ['BLN_NO_NET'] = '1'
+# 表示言語の「自動」はテストでは日本語（この PC の OS の言語で答えを変えない。英語を確かめる時は設定 lang を 'en' にする）。
+# BLN_LANG は設定より先に効く＝残っていると英語のテストが日本語になるので外す（core/langpack.py）
+os.environ['BLN_OS_LANG'] = 'ja'
+os.environ.pop('BLN_LANG', None)
 
 
 def pytest_collection_modifyitems(config, items):

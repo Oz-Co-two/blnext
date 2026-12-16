@@ -195,6 +195,15 @@ button.coverTile:focus-visible{ border-color:var(--accent-text); }
 .presetTab.dragging{ opacity:.45; }
 .presetTab.dropBefore{ box-shadow:-4px 0 0 -1px var(--accent-text); }
 .presetTab.dropAfter{ box-shadow:4px 0 0 -1px var(--accent-text); }
+/* データの取り先の印（presets.js の srcMark。「BL」「SS」の文字で分け、色だけに頼らない。SS は塗り・BL は線） */
+.srcMark{ display:inline-block; font-size:10px; font-weight:700; letter-spacing:.04em; line-height:14px; padding:0 4px; margin-right:6px;
+  border:1px solid currentColor; border-radius:4px; vertical-align:1px; opacity:.85; }
+.srcMark.ss{ background:var(--widget2); border-color:var(--widget2); color:var(--text); opacity:1; }
+.srcOpts{ display:flex; flex-wrap:wrap; gap:6px 16px; color:var(--text); font-size:13px; }
+.srcOpt .srcMark{ margin:0 0 0 2px; }
+/* 取り先の公式のアイコン（home.js の srcBadge。ScoreSaber を使う時の、ホームの切り替えとプロフィールのカードだけ。アプリが各サービスの
+   サイトから取ってためた物。無い時は上の .srcMark の文字の印） */
+.srcIcon{ display:inline-block; width:16px; height:16px; margin-right:6px; vertical-align:-3px; object-fit:contain; }
 .presetTabs.small{ margin:-2px 0 10px; }
 .presetTabs.small .presetTab{ padding:3px 11px; font-size:12px; }
 /* アーカイブ（presets.js の archiveTab・archiveDialog）。タブの並びのボタンは「＋ セットを足す」と同じ控えめな形に、しまっている数を添える */
@@ -224,9 +233,20 @@ input.wide{ width:100%; max-width:360px; }
 h3{ font-size:13px; margin:0 0 8px; color:var(--textdim); font-weight:700; }
 
 /* 取得の進捗の帯 */
-#strip{ display:none; align-items:center; gap:12px; padding:6px 14px; background:var(--panel2); border-bottom:1px solid var(--outline); flex:none; }
+#strip{ display:none; align-items:center; padding:6px 14px; background:var(--panel2); border-bottom:1px solid var(--outline); flex:none; }
 #strip.on{ display:flex; }
+#strip > button{ flex:none; margin-left:12px; }
 .stripLbl{ font-size:12px; color:var(--textdim); white-space:nowrap; }
+.stripHead{ flex:none; white-space:pre; }
+/* 進み具合の字と棒（refresh.js の meter）。上の帯では横に並べ、BeatLeader と ScoreSaber の両方を取っている間は2段（棒の左端をそろえる。
+   段が増えても帯の高さは変えない＝下の本文がずれて押し間違えない）。準備の小さな画面では縦に積む（下の .modal .refMeter） */
+#strip .refMeter{ flex:1; min-width:0; display:grid; grid-template-columns:minmax(0,auto) minmax(40px,1fr); column-gap:12px; align-items:center; }
+#strip .refMeter .stripLbl{ overflow:hidden; text-overflow:ellipsis; }
+#strip .refMeter.both .stripLbl{ line-height:15px; }
+#strip:has(.refMeter.both){ padding-top:4px; padding-bottom:4px; }
+.modal .refMeter{ display:flex; flex-direction:column; gap:inherit; }
+.modal .refMeter .stripLbl{ color:inherit; white-space:normal; }
+.modal .refMeter .stripBar{ flex:none; height:6px; }
 .stripBar{ flex:1; height:4px; background:var(--widget); border-radius:2px; overflow:hidden; position:relative; }
 .stripFill{ height:100%; background:var(--accent); border-radius:2px; transition:width .3s; }
 .stripBar.indet .stripFill{ position:absolute; animation:indet 1.2s ease-in-out infinite; }
@@ -250,6 +270,44 @@ h3{ font-size:13px; margin:0 0 8px; color:var(--textdim); font-weight:700; }
 .delta.good{ color:var(--green); }
 .delta.bad{ color:#ff6b81; }
 .delta.flat{ color:var(--textmute); }
+/* プロフィールのカード（home.js の profileCard）と数字のタイル。カードは左、タイルは右で 2×2（タイルの高さはカードにそろう）。
+   狭い時（下の @container main 760px）はカードを上・タイルを下に。カードは X などに貼るため、その所だけを切り取れば1枚の画像になるように
+   地・枠・余白を持ち、横長にしない（幅 340px・縦 280px。中身が増えれば縦に伸びる）。狭い時も引き伸ばさない（切り取った時の形を保つ） */
+.homeTop{ display:grid; grid-template-columns:auto minmax(0,1fr); gap:12px; margin-bottom:14px; }
+.homeTop > .tiles{ grid-template-columns:repeat(2, minmax(0,1fr)); margin-bottom:0; }
+.homeTop .tile{ display:flex; flex-direction:column; justify-content:center; }
+.profCard{ width:340px; aspect-ratio:17 / 14; align-self:start; justify-self:start; margin:0; padding:18px 20px 14px; border-radius:14px;
+  display:flex; flex-direction:column; justify-content:space-between; gap:10px;
+  background:linear-gradient(160deg, var(--accent-soft), var(--panel) 62%); border-color:var(--topbar-line); }
+.profHead{ display:flex; align-items:center; gap:12px; min-width:0; }
+/* アバター（丸）。来るまで・無い時は名前の頭の1文字。来たら画像を上に重ねる（.has） */
+.profAvatar{ position:relative; flex:none; width:60px; height:60px; border-radius:50%; overflow:hidden; display:flex; align-items:center;
+  justify-content:center; background:var(--accent); color:var(--on-accent); font-size:26px; font-weight:700; box-shadow:0 0 0 2px var(--accent-text); }
+.profAvatar img{ position:absolute; inset:0; width:100%; height:100%; object-fit:cover; opacity:0; }
+.profAvatar.has img{ opacity:1; }
+.profAvatar.has .profInitial{ visibility:hidden; }
+.profWho{ flex:1; min-width:0; }
+.profName{ font-size:19px; font-weight:700; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+/* 取り先（ScoreSaber を使う時だけ）。切り取った1枚の画像でもどちらの表示か分かるように、公式のアイコン（無ければ文字の印）と名前 */
+.profSrc{ display:flex; align-items:center; gap:6px; margin-top:4px; font-size:13px; font-weight:700; color:var(--textdim); }
+.profSrc .srcIcon{ width:20px; height:20px; margin:0; vertical-align:0; }
+.profSrc .srcMark{ margin:0; vertical-align:0; }
+.profPp{ display:flex; flex-wrap:wrap; align-items:baseline; column-gap:10px; }
+.profPpVal{ font-size:32px; font-weight:700; line-height:1.15; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.profPpVal small{ margin-left:2px; font-size:16px; color:var(--textdim); }
+.profPp > .delta{ font-size:17px; white-space:nowrap; }
+.profRanks{ display:grid; grid-template-columns:max-content max-content minmax(0,1fr); align-items:baseline; column-gap:14px; row-gap:4px; }
+.profLbl{ display:inline-flex; align-items:center; gap:6px; font-size:13px; color:var(--textdim); white-space:nowrap; }
+.profVal{ font-size:21px; font-weight:700; text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.profDelta{ font-size:15px; white-space:nowrap; }
+/* 国のコードの札（絵文字の国旗は Windows では「JP」の文字になるので使わない） */
+.profCc{ padding:0 5px; border:1px solid var(--textmute); border-radius:4px; font-size:11px; font-weight:700; letter-spacing:.06em; line-height:16px; color:var(--text); }
+.profFoot{ display:flex; align-items:center; justify-content:space-between; gap:10px; padding-top:10px; border-top:1px solid var(--outline); }
+.profSince{ min-width:0; font-size:11px; color:var(--textmute); }
+/* blnext のロゴ。切り取った時に読める大きさで、見出しの小さな .brandMark より少し大きく・控えめな色（2026-12-13 の利用者の要望
+   「少し主張しすぎ」で 22px・17px・文字の色から小さくした） */
+.profBrand{ display:inline-flex; align-items:center; gap:5px; flex:none; font-size:13px; font-weight:700; letter-spacing:.04em; color:var(--textdim); }
+.profBrand img{ width:16px; height:16px; flex:none; opacity:.9; }
 .grid2{ display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:14px; }
 .grid2 > .card{ margin-bottom:14px; }
 table.list{ width:100%; border-collapse:collapse; font-size:13px; }
@@ -273,15 +331,26 @@ svg.chart .refLbl{ fill:var(--textdim); font-size:11px; }
   padding:4px 8px; font-size:12px; white-space:nowrap; pointer-events:none; opacity:0; transition:opacity .1s; }
 .tip.on{ opacity:1; }
 /* 前回からの変化の3列（home.js の changes）。列は横に並ぶと同じ高さに伸びるので、枠（.chgBox）も一番長い列の高さにそろう。
-   枠の高さの上限は曲5曲・人15人ほど。超えた分は枠の中でスクロールする */
+   枠の高さの上限（--chgMax）は伸ばした曲が10曲入る高さ（360px より低くはしない）を home.js の fitChg が測って .chgGrid に置く。
+   縦に並ぶ時は、人の枠は 360px のまま。超えた分は枠の中でスクロールする */
 .chgGrid{ display:grid; grid-template-columns:minmax(0,3fr) minmax(0,1fr) minmax(0,1fr); gap:18px; }   /* 伸ばした曲は情報が多いので広く */
 .chgCol{ display:flex; flex-direction:column; min-width:0; }
+/* 伸ばした曲の列の幅を決めた時（.fixedW と --chgW。home.js の chgWidth・設定 home_improved_width）は、その幅にして残りを抜いた人・抜かれた人で分ける。
+   窓が狭くて入らない時は、ほかの2列に --chgRest（人の列 120px ×2 ＋ 列の間 18px ×2。つまみもこの値で止める）を残す幅まで縮める */
+.chgGrid{ --chgRest:276px; }
+.chgGrid.fixedW{ grid-template-columns:min(var(--chgW), 100% - var(--chgRest)) minmax(0,1fr) minmax(0,1fr); }
+/* 幅を決めるつまみ（列の右の端＝抜いた人の列との間の真ん中）。ふだんは短い棒、指を置く・フォーカス・引いている間は列の高さいっぱいの線 */
+.chgCol[data-key="improved"]{ position:relative; }
+.chgGrip{ position:absolute; top:0; bottom:0; right:-14px; width:10px; cursor:col-resize; touch-action:none; outline:none; }
+.chgGrip::before{ content:""; position:absolute; left:3px; top:50%; width:4px; height:36px; margin-top:-18px; border-radius:2px; background:var(--widget2); }
+.chgGrip:hover::before, .chgGrip:focus-visible::before, .chgGrid.resizing .chgGrip::before{ top:0; height:100%; margin-top:0; background:var(--accent); }
+.chgGrid.resizing{ cursor:col-resize; user-select:none; }
 /* 列の見出し（名前・数・総PP）。伸ばした曲の列は右端に blnext の印（.brandMark）。狭い時は項目ごとに折り返す */
 .chgCol h3{ display:flex; flex-wrap:wrap; align-items:baseline; column-gap:4px; }
 .chgCol .chgCount{ font-weight:400; }
 .chgCol .chgSplit{ color:var(--textmute); font-size:12px; }
 .chgCol h3 .brandMark{ margin-left:auto; align-self:center; }
-.chgBox{ flex:1 1 auto; max-height:360px; overflow-y:auto; background:var(--bg); border:1px solid var(--outline); border-radius:8px; padding:2px 10px; }
+.chgBox{ flex:1 1 auto; max-height:var(--chgMax, 360px); overflow-y:auto; background:var(--bg); border:1px solid var(--outline); border-radius:8px; padding:2px 10px; }
 .chgBox > p{ margin:6px 0; }
 ul.chg{ list-style:none; margin:0; padding:0; font-size:13px; }
 ul.chg li{ display:flex; gap:8px; align-items:baseline; padding:3px 0; border-bottom:1px solid #1f1f1f; }
@@ -294,11 +363,16 @@ ul.chg .name{ flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowra
   .tiles{ grid-template-columns:repeat(2, minmax(0,1fr)); }
   .grid2{ grid-template-columns:minmax(0,1fr); }
 }
+@container main (max-width: 760px){   /* カードを上・タイルを下に（カードは 340px のまま左に寄せる） */
+  .homeTop{ grid-template-columns:minmax(0,1fr); }
+}
 @container main (max-width: 980px){   /* 似ている人の表は列が多いので早めに1列（幅960のウィンドウで表がはみ出していた） */
   .grid2.simGrid{ grid-template-columns:minmax(0,1fr); }   /* .simGrid は後で2列に決めているので強く指定する */
 }
 @container main (max-width: 700px){
-  .chgGrid{ grid-template-columns:minmax(0,1fr); gap:10px; }
+  .chgGrid{ grid-template-columns:minmax(0,1fr); gap:10px; --chgRest:0px; }
+  .chgGrid.fixedW{ grid-template-columns:min(var(--chgW), 100%); }   /* 縦に並ぶ時も決めた幅（入らなければ本文の幅）。人の列も同じ幅 */
+  .chgCol:not([data-key="improved"]) > .chgBox{ max-height:360px; }
 }
 
 /* 振り返り */
@@ -344,6 +418,9 @@ table.nbTable td.name{ max-width:0; width:100%; }
 /* おすすめ */
 #main > .recPage{ max-width:1400px; }
 .recLayout{ display:grid; grid-template-columns:minmax(0,1fr) 280px; gap:14px; align-items:start; }
+/* リストを作り直している間（recommend.js の BUSY）は一覧・条件・出力を押せない（inert）。すぐ終わる時にちらつかないよう、少し待ってから薄くする */
+.recLayout[inert]{ animation:recBusy .2s .4s forwards; }
+@keyframes recBusy{ to{ opacity:.5; } }
 /* 条件（一覧の右）。1項目＝名前の下に入力・チェック・補足。狭い時（一覧の上へ移る時）は下の @container で行の形にする */
 /* 右に置く時は貼り付く。欄の中ではスクロールさせない（全体のスクロール1つ）。ウィンドウより高い時の貼り付く位置（top）は
    recommend.js の fitCond が決める（欄の下の端が見えるまでは一緒にスクロールし、その先は下の端を画面の下にそろえる） */
@@ -356,6 +433,7 @@ table.nbTable td.name{ max-width:0; width:100%; }
 .condBody{ display:flex; flex-direction:column; align-items:flex-start; gap:6px; min-width:0; font-size:12px; color:var(--textdim); }
 .condBody .chk{ gap:8px; }
 .condHint{ color:var(--textmute); font-size:12px; }
+.row .coolShared{ color:var(--textdim); line-height:1.6; }   /* 設定画面のクールダウンの「〜がオンのセット（…）で共通」（presets.js の coolShared） */
 .condFoot{ display:flex; flex-direction:column; align-items:flex-start; gap:6px; border-top:1px solid var(--outline); padding-top:10px;
   margin-top:2px; font-size:12px; color:var(--textmute); }
 .cond{ display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--textdim); }   /* 小さな画面の入力欄（presets.js） */
@@ -536,17 +614,39 @@ ul.refs{ margin:2px 0 0; padding-left:16px; }
 .mapInfo .btnRow{ margin-top:4px; flex-wrap:wrap; }
 ul.refs li{ display:flex; gap:6px; align-items:baseline; }
 
+/* 曲を押すと出る「自分のリプレイ: [BeatLeader で見る] [ScoreSaber で見る]」の行（web/js/replays.js）。文だけの時もボタンと同じ高さ（答えが届いた時に
+   下がずれない）。聞いている間の「確かめています…」は、すぐ届く時にちらつかないよう少し待ってから出す。
+   ホームの伸ばした曲では行（li）の一番下の段、表では曲の行の下に足した行（.rpTr。幅を 0 にして、表の列の幅を変えない） */
+.replayLine{ display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; font-size:12px; cursor:auto; }
+.rpTo{ display:inline-flex; align-items:center; min-height:26px; }
+.rpTo[data-state=wait] > span{ animation:rpWait .3s; }
+@keyframes rpWait{ from, to{ visibility:hidden; } }
+.rpRow{ cursor:pointer; }
+ul.chg li.chgImp > .replayLine{ flex:1 0 100%; min-width:0; }
+table.list tr.rpOpen > td{ border-bottom-color:transparent; }
+table.list tr.rpTr > td{ padding-top:0; }
+table.list tr.rpTr:hover > td{ background:none; }
+.rpCell{ width:0; min-width:100%; }
+
 /* 曲のカバー画像（util.js の songCover。おすすめ・ホーム・似ている人の曲名の左）。行は高くなるが、文字の並びは変えない。
    狭い時（文字を大きくした時も。@container main）は、曲名の文字の幅を残すために小さくする */
 .songCover{ display:block; flex:none; width:64px; height:64px; border-radius:6px; object-fit:cover; background:var(--panel2); }
 table.list th.coverCell, table.list td.coverCell{ width:1px; padding-right:2px; }
 ul.chg li.withCover{ align-items:center; }
-/* 伸ばした曲は、曲名・難易度の下に精度、右端に「曲のPP」「総PP」の増えを2段で（home.js の changes。曲名の幅を残すため） */
-ul.chg .chgSong{ flex:1; min-width:0; display:flex; flex-direction:column; gap:1px; }
-ul.chg .chgName{ display:flex; gap:6px; align-items:baseline; min-width:0; white-space:nowrap; }
-ul.chg .chgName .song{ flex:0 1 auto; }
+/* 伸ばした曲は、曲名・難易度の下に精度、右端に「曲のPP」「総PP」の増えを2段で（home.js の improvedSong。曲名の幅を残すため）。
+   どの行も項目の間でだけ折り返し、文字を重ねない（2026-12-08 の利用者の要望）: 曲名は 10em（短い曲名はその幅）を残し、足りなければ
+   難易度・モードを次の行へ。精度の行は印・精度（前 → 今）・増えの間で折り返す（.num の nowrap を外す）。
+   右端の2つは、どの幅でも行の右端にそろえる（2026-12-12 の利用者の要望「右に寄っている情報は常に右に」）: 狭くなったら先に左の情報を
+   折り返して行を増やし、左が★と曲名の 10em を1行に並べられない幅（15em）まで狭まった時だけ、右端の2つを下の段に回す（行の flex-wrap。
+   折り返す幅は 15em と右端の2段の幅で決まる）。下の段では右端の2つが行の幅いっぱいに伸びて1行に並ぶ（入らなければ2つの間で折り返し、
+   どちらも右寄せ）。同じ段にいる時に右端の2つが伸びないよう、曲の情報の flex-grow を大きくしてある（伸びる幅は 1000 対 1 で分ける） */
+ul.chg li.chgImp{ flex-wrap:wrap; row-gap:2px; }
+ul.chg .chgSong{ flex:1000 1 15em; min-width:0; display:flex; flex-direction:column; gap:1px; }
+ul.chg .chgName{ display:flex; flex-wrap:wrap; column-gap:6px; align-items:baseline; min-width:0; white-space:nowrap; }
+ul.chg .chgName .song{ flex:1 1 10em; max-width:max-content; }
 ul.chg .chgName .mute{ flex:none; }
-ul.chg .chgAcc{ text-align:left; }
+ul.chg .chgAcc{ text-align:left; white-space:normal; }
+ul.chg .chgAcc b, ul.chg .chgAccV, ul.chg .chgAcc .delta{ white-space:nowrap; }
 ul.chg .chgAcc b{ color:var(--text); }
 ul.chg .chgAcc .delta{ font-size:12px; }
 /* ★（譜面の難しさの pass・acc・tech は指を置くと出る）・モード（両手のほか）・伸ばしたプレイの日時・FC かミス・モディファイアなど */
@@ -555,7 +655,10 @@ ul.chg .chgMode{ flex:none; font-size:11px; border:1px solid var(--outline); bor
 ul.chg .chgMeta{ line-height:1.4; }
 ul.chg .chgMI{ white-space:nowrap; }
 ul.chg .chgFc{ color:var(--accent-text); font-weight:700; }
-ul.chg .chgPp{ flex:none; display:flex; flex-direction:column; align-items:flex-end; line-height:1.3; font-size:12px; white-space:nowrap; }
+/* 右端の「曲のPP」「総PP」: 幅は2つのうち広い方（min-content）＝曲の情報と同じ段では2段。下の段に回ると行の幅いっぱいに伸びて1行に並ぶ。
+   どちらも右寄せ（justify-content は折り返した段ごとに効く） */
+ul.chg .chgPp{ flex:1 0 auto; width:min-content; display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:baseline; column-gap:12px;
+  line-height:1.3; font-size:12px; white-space:nowrap; }
 .chgCol h3 .chgGain{ margin-left:4px; font-weight:normal; font-size:12px; }
 /* 伸ばした曲の印（精度の行の頭）: プレイリストの曲（そのプレイの時点で、どれかのセットの一番新しい出力に入っていた）・初クリア（.revTag と同じ見た目） */
 ul.chg .chgTag{ padding:0 5px; border:1px solid var(--accent-text); border-radius:4px; color:var(--accent-text); font-size:11px; white-space:nowrap; }
@@ -565,6 +668,8 @@ ul.chg .chgAcc .chgTag, ul.chg .chgAcc .revTag{ margin-right:5px; }
 .brandMark{ display:inline-flex; align-items:center; gap:4px; flex:none; font-size:11px; font-weight:700; letter-spacing:.04em;
   color:var(--textmute); white-space:nowrap; }
 .brandMark img{ width:13px; height:13px; flex:none; opacity:.85; }
+/* ScoreSaber を使う人だけ、どちらの表示か（「· BeatLeader」「· ScoreSaber」）を添える（ホームの切り替えがある時） */
+.brandMark .brandSrc{ font-weight:400; letter-spacing:0; }
 /* 見出しの右側（「前回のプレイリストの結果」の出力の時刻と blnext の印）。狭い時は折り返す */
 .cardHeadR{ display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:2px 12px; min-width:0; }
 @container main (max-width: 860px){
@@ -572,8 +677,14 @@ ul.chg .chgAcc .chgTag, ul.chg .chgAcc .revTag{ margin-right:5px; }
   .recRow .song{ gap:8px; }
   .recGroup > .grip{ padding-top:20px; }
 }
+/* 伸ばした曲の列の幅を決めた時（.fixedW）は、本文の幅（文字の大きさ）で画像を小さくしない。列の中の並び方を決めた幅だけで決め、
+   切り取った時の形をそろえる（下限の 320px は 64px の画像が曲の情報の左に残る幅） */
+.chgGrid.fixedW .songCover{ width:64px; height:64px; }
 
 /* 似ている人 */
+/* 上のタブ（計算の設定が同じセットを1つにまとめた物。similar.js の groupTabs）: 名前を「・」でつなぐので、セットのタブより長くまで出し、
+   それより長ければ「…」（全部の名前は title）。狭い時も本文の幅を超えない */
+.simGroups .presetTab{ max-width:min(480px, 100%); }
 .simGrid{ grid-template-columns:minmax(0,1.1fr) minmax(0,1fr); align-items:start; }
 /* 共通曲の表: 画像は小さめ（狭い時の .songCover より強い）・精度の下に上振れ（similar.js） */
 table.simCmp .songCover{ width:40px; height:40px; }
@@ -602,12 +713,23 @@ table.list tr.mute{ cursor:pointer; }
 /* 小さな画面（出力先を選ぶ等） */
 .modalBack{ position:fixed; inset:0; background:rgba(0,0,0,.55); display:flex; align-items:center; justify-content:center; z-index:400; padding:16px; }
 .modal{ background:var(--panel); border:1px solid var(--widget2); border-radius:12px; padding:18px 20px; width:min(720px,100%);
-  max-height:calc(100vh - 32px); overflow:auto; display:flex; flex-direction:column; gap:8px; box-shadow:0 12px 40px rgba(0,0,0,.5); }
+  max-height:100%; overflow:auto; display:flex; flex-direction:column; gap:8px; box-shadow:0 12px 40px rgba(0,0,0,.5); }   /* vh は文字を大きくした時（zoom）に窓より高くなる */
 .modal.narrow{ width:min(480px,100%); }
 .modal h2{ font-size:16px; }
 .modal h3{ margin:8px 0 0; }
 .modal code{ background:var(--widget); padding:1px 6px; border-radius:4px; font-size:12px; }
 .modalFoot{ display:flex; justify-content:flex-end; margin-top:6px; }
+/* 表示言語の欄と言語パックの小さな画面（web/js/langpack.js） */
+.langCtl{ display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.langCtl select{ max-width:100%; }
+.lpDlg .modalFoot{ gap:8px; flex-wrap:wrap; }
+.lpListWrap{ overflow-x:auto; }
+.lpList{ border-collapse:collapse; font-size:12px; width:100%; }
+.lpList th, .lpList td{ padding:3px 8px; text-align:left; border-bottom:1px solid var(--widget2); overflow-wrap:anywhere; }
+.lpList th.num, .lpList td.num{ text-align:right; white-space:nowrap; }
+.lpList tr.on td{ background:var(--accent-soft); }
+.lpAsk{ background:var(--panel2); border-radius:8px; padding:6px 10px; }
+.lpAsk .btnRow{ align-items:center; }
 /* 初回の準備（web/js/setup.js） */
 .setupDlg .modalFoot, .updDlg .modalFoot{ gap:8px; flex-wrap:wrap; }
 .setupSteps{ display:flex; gap:6px; flex-wrap:wrap; font-size:12px; }
@@ -630,6 +752,16 @@ table.list tr.mute{ cursor:pointer; }
 .setupSet .sn{ font-weight:700; }
 .setupSet .sd{ font-size:12px; }
 .setupSet .ss{ margin-left:10px; font-weight:400; font-size:12px; }
+/* 初回の準備の最後の画面の「ScoreSaber も使う」（ScoreSaber の準備へ続ける。使わない人はそのまま閉じる） */
+.setupSsOffer{ display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding:8px 10px; border:1px dashed var(--widget2); border-radius:8px; }
+.setupSsOffer > span{ flex:1 1 260px; min-width:0; }
+/* ScoreSaber の準備（web/js/sssetup.js）。見た目は初回の準備と同じ */
+.ssDlg .modalFoot, .ssAskDlg .modalFoot{ gap:8px; flex-wrap:wrap; }
+.ssCurrent:not([hidden]){ display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding:8px 10px; background:var(--panel2); border-radius:8px; }
+.ssCurName{ flex:1 1 240px; min-width:0; overflow-wrap:anywhere; }
+/* ホームの見出しの右の「ScoreSaber も使う」（BeatLeader だけの人に足す物なので小さく。狭い時は見出しの下へ回る） */
+.pageHead:has(> .ssStart){ flex-wrap:wrap; row-gap:6px; }
+.pageHead .ssStart{ align-self:center; }   /* 字の並びの線にそろえると見出しより 2px 下へはみ出し、ホームが下へずれた */
 /* 新しい版の知らせ（web/js/update.js） */
 .updNotes{ display:flex; flex-direction:column; gap:4px; max-height:40vh; overflow:auto; }
 .updNotes h3{ margin:4px 0 0; font-size:13px; }

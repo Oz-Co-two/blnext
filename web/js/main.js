@@ -11,7 +11,9 @@ import * as settings from './screens/settings.js';
 import * as guide from './screens/guide.js';
 import * as refresh from './refresh.js';
 import * as setup from './setup.js';
+import * as sssetup from './sssetup.js';
 import * as update from './update.js';
+import * as replays from './replays.js';
 import { P as presetState } from './presets.js';
 
 const SCREENS = { home, recommend, similar, settings, guide };
@@ -20,6 +22,7 @@ let current = null;
 export async function show(name){
   if(!SCREENS[name]) name = 'home';
   current = name;
+  replays.reset();   // 「自分のリプレイ」の答えは画面を開くたびに忘れる（取得の後・プレイヤーを替えた後に古い答えを出さない）
   document.body.dataset.busy = '1';   // 描き終わるまでの目印（画面のテストが待つ。tools/cdp.py の wait_ready）
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.screen === name));
   const main = $('#main');
@@ -93,7 +96,7 @@ async function boot(){
   $('#appVersion').textContent = APP_VERSION;
   await loadStatus();
   scale.set(status.uiScale);   // 文字の大きさ（最初の画面を描く前に）
-  await loadLang(status.lang || 'ja');
+  await loadLang();
   scale.bind();
   showDataAt();
   if(window.__blnNoToken){
@@ -102,7 +105,7 @@ async function boot(){
   document.querySelectorAll('#nav button').forEach(b => b.addEventListener('click', () => show(b.dataset.screen)));
   $('#refreshBtn').addEventListener('click', () => refresh.start());
   refresh.onDone(async p => {
-    if(setup.isOpen()) ;   // 初回の準備の小さな画面が結果を出す
+    if(setup.isOpen() || sssetup.isOpen()) ;   // 初回の準備・ScoreSaber の準備の小さな画面が結果を出す
     else if(p.error) toast(refresh.errText(p.error), 'err');
     else if(p.cancelled) toast(t('ref.cancelled', '取得をやめました。取得済みの分で表示しています。'), 'info');
     else if(hasNotice(p, 'pp-formula')) toast(t('ref.ppFormula', 'BeatLeader の PP の計算式がアプリと合わなくなっています。推定の PP・増える総PP がずれているので、アプリを直すまで当てにしないでください。'), 'err');
@@ -112,6 +115,7 @@ async function boot(){
     if(current === 'home' || current === 'recommend' || current === 'similar') await show(current);
     // 初回の準備の小さな画面を閉じた後に「更新」で取り終えた: リストを作る所から続ける
     if(status.setup && !setup.isOpen() && !p.error && !p.cancelled) setup.open(status);
+    sssetup.afterRefresh(p, status);   // ScoreSaber の準備を途中で閉じていて、取り終えた: リストを作る所から続ける
   });
   setInterval(showDataAt, 60000);   // 「○分前」を進める
   const first = (/(?:^#|&)s=([a-z]+)/.exec(location.hash) || [])[1];   // 最初に開く画面（確認用。#k=…&s=recommend）
@@ -121,6 +125,9 @@ async function boot(){
     setup.open(status);
     return;
   }
+  // 新しい版にして初めて起動した、BeatLeader だけを使っている人に1回だけ「ScoreSaber も使いますか？」（serve.py の _ss_ask。どの答えでも
+  // もう聞かない）。新しい版の知らせより先に出す（知らせは小さな画面が出ていれば出さない＝次の起動で出る）
+  if(status.ssAsk) sssetup.ask(status);
   // 起動時の取得は、前回の取得から設定の間隔（初期値12時間）以上たっている時だけ（serve.py の should_auto_refresh）。
   // 近ければ取りに行かない＝何度も開き直しても BeatLeader へ通信しない。取りたい時は上の「更新」
   update.autoCheck(status);   // 新しい版の確認（exe 版・設定がオンの時だけ。つながらなければ何も出さない）
@@ -130,7 +137,7 @@ async function boot(){
 /** 言語を切り替えた時など、今の画面を描き直す */
 export async function reload(){
   await loadStatus();
-  await loadLang(status.lang || 'ja');
+  await loadLang();
   showDataAt();
   await show(current || 'home');
 }

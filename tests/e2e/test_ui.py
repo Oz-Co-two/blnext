@@ -32,7 +32,7 @@ def test_sort_by_header(ui):
 
 def test_map_features_and_beatleader_pages(ui, monkeypatch):
     # 曲名の下に NJS・BPM・ノーツ数。曲を開くと譜面の特徴と、BeatLeader のページを開くボタン
-    # （遊んだ曲は自分のリプレイも。URL は Python が組み立て、本物のブラウザは開かない）
+    # （自分のリプレイは test_replays_ui.py）
     opened = []
     monkeypatch.setattr(ui.serve, 'open_browser', opened.append)
     # 未プレイの曲も出る条件（作り物のデータの初期の条件。前のテストが初期値に戻していることがある）
@@ -41,7 +41,6 @@ def test_map_features_and_beatleader_pages(ui, monkeypatch):
     line2 = ui.js("document.querySelector('%s .line2').innerText" % FIRST)
     assert all(x in line2 for x in ('NJS', 'BPM', 'ノーツ', '/秒')), line2
     assert ui.js("document.querySelector('%s').children[2].innerText" % FIRST).split('\n')[1].startswith('pass ')
-    pid = ui.serve.SETTINGS.values()['player_id']
     kinds = ui.js("[...document.querySelectorAll('.recList .recRow:not(.head)')].map(r=>[r.dataset.id, r.querySelector('.badge').classList.contains('played')])")
     played = next(i for i, p in kinds if p)
     unplayed = next(i for i, p in kinds if not p)
@@ -50,18 +49,14 @@ def test_map_features_and_beatleader_pages(ui, monkeypatch):
     ui.until("!!document.querySelector('.mapInfo')", what='譜面の欄')
     info = ui.js("document.querySelector('.mapInfo').innerText")
     assert all(x in info for x in ('BeatLeader の評価', 'pass', 'NJS', 'BPM', '傾向', 'あなたがクリアしてきた曲の95%')), info
-    ui.click_sel('.mapInfo button', text='自分のリプレイを見る')
-    ui.until("document.querySelector('#toast').innerText.includes('リプレイを開きました')", what='開いた知らせ')
-    sid = ui.serve.STORE.q1('SELECT score_id FROM scores WHERE player_id=? AND leaderboard_id=?', (pid, played))['score_id']
-    assert opened == ['https://replay.beatleader.com/?scoreId=%d' % sid]
 
     ui.click_sel(f'.recRow[data-id="{played}"] .songName')     # 閉じる
     ui.click_sel(f'.recRow[data-id="{unplayed}"] .songName')
     ui.until("document.querySelectorAll('.mapInfo').length === 1", what='遊んでいない曲の欄')
-    assert ui.js("[...document.querySelectorAll('.mapInfo button')].map(b=>b.innerText)") == ['BeatLeader でこの譜面のランキングを見る']
+    assert ui.js("[...document.querySelectorAll('.mapInfo .btnRow button')].map(b=>b.innerText)") == ['BeatLeader でこの譜面のランキングを見る']
     ui.click_sel('.mapInfo button', text='BeatLeader でこの譜面のランキングを見る')
     ui.until("document.querySelector('#toast').innerText.includes('BeatLeader のこの譜面のページを開きました')", what='開いた知らせ')
-    assert opened[1] == 'https://beatleader.com/leaderboard/global/%s/1' % unplayed
+    assert opened == ['https://beatleader.com/leaderboard/global/%s/1' % unplayed]
 
 
 def test_tried_unplayed_and_fail_note(ui, monkeypatch):
@@ -287,7 +282,7 @@ def test_export_writes_playlist(ui):
     ui.click_sel('button.primary', text='Beat Saber に書き込む')
     ui.until("document.querySelector('#toast').classList.contains('ok')", what='書き込みの知らせ')
     d = json.loads(open(path, encoding='utf-8').read())
-    assert d['playlistTitle'] == '次回おすすめ' and d['image'].startswith('data:image/png;base64,')
+    assert d['playlistTitle'] == '[BL] 次回おすすめ' and d['image'].startswith('data:image/png;base64,')
     assert 0 < len(d['songs']) <= n and all(len(s['hash']) == 40 for s in d['songs'])
 
 
@@ -329,8 +324,9 @@ def test_home_review_and_neighbors(ui):
 
 
 def test_home_changes_scroll(ui, monkeypatch):
-    # 前回からの変化の3列は、たたまずに全員・全曲を枠に入れ、見出しに人数・曲数。長い列は枠の高さの上限（360px）で枠の中を
-    # スクロールし、横に並んだ3列の枠は同じ高さ。狭い時（縦に並ぶ）は列ごとに中身の高さ（上限まで）
+    # 前回からの変化の3列は、たたまずに全員・全曲を枠に入れ、見出しに人数・曲数。長い列は枠の高さの上限（伸ばした曲が10曲入る高さ。
+    # 360px より低くはしない＝作り物のデータは2曲なので 360px）で枠の中をスクロールし、横に並んだ3列の枠は同じ高さ。狭い時（縦に並ぶ）は
+    # 列ごとに中身の高さ（上限まで）。伸ばした曲が多い時・狭い時は test_home_ui.py の test_improved_rows_fit
     from conftest import many_passed
     many_passed(ui.serve, monkeypatch)
     ui.open('home')
@@ -371,12 +367,13 @@ def test_home_changes_scroll(ui, monkeypatch):
     meta = ui.js(f"[...{row}.querySelectorAll('.chgMeta .chgMI')].map(e=>e.textContent)")
     assert meta[0].endswith('に更新') and not any(m.startswith('前の自己ベスト') for m in meta)
     # 前回のプレイリストの結果の見出しにも blnext の印
-    assert ui.js("[...document.querySelectorAll('#main section.card')].find(c=>c.querySelector('h2').textContent==='前回のプレイリストの結果')"
+    assert ui.js("[...document.querySelectorAll('#main section.card')].find(c=>c.querySelector('h2')?.textContent==='前回のプレイリストの結果')"
                  ".querySelector('.cardHead .brandMark').textContent") == 'blnext'
     assert ui.js("!!document.querySelector('.chgToggle')") is False
     boxes = "[...document.querySelectorAll('.chgBox')].map(b=>[b.clientHeight,b.scrollHeight])"
     hs = ui.js(boxes)
     assert len(hs) == 3 and len({h for h, _ in hs}) == 1
+    assert ui.js("document.querySelector('.chgGrid').style.getPropertyValue('--chgMax')") == '360px'
     assert hs[2][0] <= 360 < hs[2][1]   # 抜かれた人は枠の中でスクロールする
     assert ui.layout_issues() == []
     ui.resize(700)
@@ -384,15 +381,6 @@ def test_home_changes_scroll(ui, monkeypatch):
     hs = ui.js(boxes)
     assert hs[1][0] == hs[1][1] < hs[2][0]   # 抜いた人（9人）は中身の高さ。抜かれた人は上限
     assert ui.layout_issues() == []
-
-
-def test_language_switch(ui):
-    # 最初の公開版は日本語だけで、設定の画面には出さない（仕組みは残す。設定ファイルの lang で切り替わる）
-    ui.open('settings')
-    assert not ui.js("!!document.getElementById('set_lang')")
-    ui.serve.SETTINGS.update({'lang': 'en'})
-    ui.open('settings')
-    ui.until("document.querySelector('#nav button').textContent==='Home'", what='英語に切り替わる')
 
 
 def test_refresh_progress_strip(ui):

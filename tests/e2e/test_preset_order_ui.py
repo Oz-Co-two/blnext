@@ -89,10 +89,15 @@ def test_drag_tab_and_home_follows(ui):
     assert ui.js(REV_TABS) == [c, b, 'p1']
     assert ui.js("document.querySelector('.revTabs .presetTab.on').dataset.preset") == c
     assert ui.js("document.querySelector('.revTabs').closest('.card').querySelector('.when').textContent").endswith('に出力')
-    # 設定の画面・似ている人の画面のタブも同じ並び
-    for screen in ('settings', 'similar'):
-        ui.open(screen)
-        assert ui.js(TABS) == [c, b, 'p1'], screen
+    # 設定の画面のタブも同じ並び
+    ui.open('settings')
+    assert ui.js(TABS) == [c, b, 'p1']
+    # 似ている人の画面は、似ている人の計算の設定が同じセットを1つのタブにまとめる（3つとも同じならタブを出さない）。まとまりもこの並び
+    ui.open('similar')
+    assert ui.js("document.querySelectorAll('#main .presetTabs').length") == 0
+    ui.serve.SETTINGS.update({'top_similar': 5}, preset=b)
+    ui.open('similar')
+    assert ui.js("[...document.querySelectorAll('.simGroups .presetTab')].map(b=>b.dataset.presets)") == [f'{c} p1', b]
 
 
 def test_alt_arrow_moves_tab(ui):

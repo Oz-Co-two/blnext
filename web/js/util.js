@@ -1,4 +1,5 @@
 // 画面の小道具
+import { applyEl } from './i18n.js';
 
 /** innerHTML へ差し込む文字列は必ず通す（APIから来た曲名・プレイヤー名には記号やタグが入っていることがある）。
  *  文字だけなら textContent を使うのが一番安全 */
@@ -8,7 +9,8 @@ export function escHtml(s){
 
 export const $ = (sel, root = document) => root.querySelector(sel);
 
-/** 要素を作る。attrs の on* は addEventListener（CSP で HTML 属性のハンドラは禁止）。children は文字列（textContent）か要素 */
+/** 要素を作る。attrs の on* は addEventListener（CSP で HTML 属性のハンドラは禁止）。children は文字列（textContent）か要素。
+ *  'data-i18n-ph'・'data-i18n-t' を付けた時は、placeholder・title をその場で今の言語に訳す（i18n.js の applyEl） */
 export function h(tag, attrs = {}, ...children){
   const el = document.createElement(tag);
   for(const [k, v] of Object.entries(attrs || {})){
@@ -19,6 +21,7 @@ export function h(tag, attrs = {}, ...children){
     else if(k in el && typeof v !== 'string') el[k] = v;
     else el.setAttribute(k, v === true ? '' : v);
   }
+  if(attrs && (attrs['data-i18n-ph'] || attrs['data-i18n-t'])) applyEl(el);
   for(const c of children.flat()){
     if(c == null || c === false) continue;
     el.append(c instanceof Node ? c : document.createTextNode(String(c)));
@@ -36,21 +39,33 @@ export function fmt(n, digits = 0){
  *  hash が 40桁の16進でなければ、代わりの絵をそのまま出す。大きさは CSS の .songCover（狭い時は小さくする）。
  *  読むのは見えた画像だけ（data-src に置いておき、見えたら src にする。COVER_MARGIN はウィンドウの端にだけ効き、本文や表の
  *  スクロールする箱の中では、箱に見えた時に読む）。loading="lazy" はブラウザが画面の数枚分先まで読むので、初めて開いた
- *  長い表（似ている人の共通曲など）で、見ない曲までアプリに BeatSaver へ取りに行かせていた */
+ *  長い表（似ている人の共通曲など）で、見ない曲までアプリに BeatSaver へ取りに行かせていた。
+ *  見張り（IntersectionObserver と見張りの一覧 coverWatched）は見えるまで画像を持ち続けるので、描き直しで外れた画像は、見張りが COVER_SWEEP より
+ *  増えたら片付ける（覚えたままにしない）。片付けるのは「DOM に無く、見張りに入れてから COVER_KEEP_MS たった物」だけ。
+ *  画面は表の行を全部作ってからまとめて入れる（作った時はまだ DOM に無い。間に await が挟まる作り方もありうる）ので、
+ *  DOM に無いだけで片付けると、表を作っている途中で上限を超えた時に作ったばかりの画像まで外し、後で入れて見えても読まれず
+ *  空の枠のままになった（2026-11-30。似ている人で共通曲の多い人を何人か選ぶと、次の表の上の方が空だった）。
+ *  片付けの後は、残った数＋COVER_SWEEP を超えるまで次の片付けをしない（作ったばかりの画像が多くて片付けられない時に、
+ *  作るたびに全部を見直さない） */
 export const NO_COVER = '/icons/no-cover.svg';
 const COVER_MARGIN = '150px';
+const COVER_SWEEP = 500;
+const COVER_KEEP_MS = 10000;
 let coverIO = null;
-const coverWatched = new Set();
+let coverSweepAt = COVER_SWEEP;
+const coverWatched = new Map();   // 見張りの画像 → 見張りに入れた時刻（performance.now）
 function showCover(img){ coverWatched.delete(img); img.src = img.dataset.src; }
 function watchCover(img){
   if(typeof IntersectionObserver !== 'function'){ showCover(img); return; }
   coverIO = coverIO || new IntersectionObserver(es => es.forEach(e => {
     if(e.isIntersecting){ coverIO.unobserve(e.target); showCover(e.target); }
   }), {rootMargin: COVER_MARGIN});
-  if(coverWatched.size > 500){   // 描き直しで画面から外れた画像は見張りをやめる
-    for(const x of coverWatched) if(!x.isConnected){ coverIO.unobserve(x); coverWatched.delete(x); }
+  const now = performance.now();
+  if(coverWatched.size > coverSweepAt){
+    for(const [x, at] of coverWatched) if(!x.isConnected && now - at > COVER_KEEP_MS){ coverIO.unobserve(x); coverWatched.delete(x); }
+    coverSweepAt = coverWatched.size + COVER_SWEEP;
   }
-  coverWatched.add(img);
+  coverWatched.set(img, now);
   coverIO.observe(img);
 }
 export function songCover(hash){

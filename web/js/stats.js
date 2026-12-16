@@ -35,8 +35,13 @@ export function howTo(){
   ];
 }
 
-/** 見込みの数字が大まかな時の説明（おすすめのまとめ・初回の準備）。無ければ null。x はリストの fewSimilar・noClear */
+/** 見込みの数字が大まかな時の説明（おすすめのまとめ・初回の準備）。無ければ null。x はリストの fewSimilar・noClear（と source）。
+ *  ScoreSaber のセット（source が 'ss'）は挑戦の記録が無く、クリアの見込みはいつまでも作れないので「まだ」と言わない */
 export function roughText(x){
+  if(x.source === 'ss'){
+    if(x.fewSimilar) return t('stats.roughSimilarSs', '比べられる人が少ないので、未プレイの曲の推定と見込みの数字は大まかな目安です（ScoreSaber には挑戦の記録が無いので、全部クリアできた場合の数字です）。');
+    return x.noClear ? t('stats.roughClearSs', 'ScoreSaber には挑戦の記録が無いので、全部クリアできた場合の数字です。') : null;
+  }
   if(x.fewSimilar && x.noClear) return t('stats.roughBoth', '比べられる人が少なく、クリアの見込みもまだ無いので、推定と見込みの数字は大まかな目安です。');
   if(x.fewSimilar) return t('stats.roughSimilar', '比べられる人が少ないので、未プレイの曲の推定と見込みの数字は大まかな目安です。');
   if(x.noClear) return t('stats.roughClear', 'クリアの見込みがまだ無いので、全部クリアできた場合の数字です。');

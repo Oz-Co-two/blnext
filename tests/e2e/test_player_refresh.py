@@ -12,33 +12,6 @@ RESULTS = "document.querySelector('.results').innerText"
 FAKE_ID = '90000000000000001'
 
 
-class FakeRefresher:
-    """取得のふり。進み具合を聞かれるたびに1つ進む（最初の2回は件数の分からない段階）。total まで行くと終わる"""
-
-    def __init__(self, total=1000, error=None):
-        self.total, self.error = total, error
-        self.started = self.done = 0
-        self.running = self.cancelled = False
-
-    def start(self):
-        self.started += 1
-        self.running, self.cancelled, self.done = True, False, 0
-        return self.progress()
-
-    def cancel(self):
-        self.running, self.cancelled = False, True
-        return self.progress()
-
-    def progress(self):
-        if self.running:
-            self.done += 1
-            self.running = self.done < self.total
-        known = self.done > 2
-        return {'running': self.running, 'phase': 'pool' if known else 'self', 'done': self.done if known else 0,
-                'total': self.total if known else 0, 'error': None if self.running or self.cancelled else self.error,
-                'warnings': [], 'cancelled': self.cancelled}
-
-
 @pytest.fixture
 def keep_player(ui):
     keep = {k: ui.serve.SETTINGS.get(k) for k in ('player_id', 'country')}
@@ -106,8 +79,8 @@ def test_unused_items_are_hidden(ui):
     ui.serve.SETTINGS.update({'fetch_song_details': False, 'playerdata_path': pd, 'auto_refresh_hours': 3}, trusted=True)
     ui.open('settings')
     keys = ui.js("[...document.querySelectorAll('.row[data-key]')].map(r=>r.dataset.key)")
-    assert {'beat_saber_dir', 'auto_refresh_hours', 'update_check', 'stats_notice'} <= set(keys)
-    assert not {'playerdata_path', 'fetch_song_details', 'lang'} & set(keys)
+    assert {'beat_saber_dir', 'auto_refresh_hours', 'update_check', 'stats_notice', 'lang'} <= set(keys)   # 表示言語は 2026-12-13 から出す
+    assert not {'playerdata_path', 'fetch_song_details'} & set(keys)
     text = ui.js("document.getElementById('setCommon').innerText")
     assert 'PlayerData' not in text and '全曲データ' not in text and '今は使っていません' not in text
     ui.click_sel('#grp_net .cardHead button', text='初期値に戻す')
@@ -134,6 +107,34 @@ def test_refresh_strip_cancel_and_error(ui, monkeypatch):
     ui.click_sel('#refreshBtn')
     ui.until(TOAST + ".includes('BeatLeader につながりません')", what='失敗の知らせ')
     assert not ui.js(STRIP + ".classList.contains('on')")
+
+
+def test_refresh_strip_shows_both(ui, monkeypatch):
+    # ScoreSaber も使う人: 両方を取っている間は BeatLeader と ScoreSaber の2段、片方が終われば残りの1段。段が変わっても帯の高さは同じ
+    # （本文がずれて押し間違えない）で、「やめる」のボタンは作り直さない（押している途中で消えない）
+    fake = FakeRefresher(total=1000, ss_total=1000)
+    monkeypatch.setattr(ui.serve, 'REFRESHER', fake)
+    ui.resize(960)
+    ui.open('home')
+    ui.click_sel('#refreshBtn')
+    ui.until("document.querySelectorAll('#strip .refMeter.both .stripBar').length===2", what='両方の段')
+    text = ui.js(STRIP + ".innerText")
+    assert '更新中' in text and 'BeatLeader の比較対象のスコア 1000人中' in text and 'ScoreSaber の比較対象のスコア 1000人中' in text
+    height = ui.js(STRIP + ".offsetHeight")
+    ui.js("document.querySelector('#strip button').dataset.same='1'; true")
+    assert ui.layout_issues() == []
+    fake.total = 3                                           # BeatLeader が先に終わった
+    ui.until("!document.querySelector('#strip .refMeter.both')", what='ScoreSaber だけの段')
+    text = ui.js(STRIP + ".innerText")
+    assert 'ScoreSaber の比較対象のスコア' in text and 'BeatLeader' not in text
+    assert ui.js(STRIP + ".offsetHeight") == height
+    fake.total, fake.ss_total = 1000, 3                      # ScoreSaber が先に終わった
+    ui.until("document.querySelector('#strip .refMeter').innerText.startsWith('比較対象のスコア')", what='BeatLeader だけの段')
+    assert 'ScoreSaber' not in ui.js(STRIP + ".innerText") and ui.js(STRIP + ".offsetHeight") == height
+    assert ui.js("document.querySelector('#strip button').dataset.same") == '1'
+    ui.click_sel('#strip button', text='やめる')
+    ui.until("!" + STRIP + ".classList.contains('on')", what='やめると帯が消える')
+    assert fake.cancelled
 
 
 def test_maps_refetch_button(ui, monkeypatch):

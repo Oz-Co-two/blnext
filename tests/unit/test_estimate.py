@@ -326,6 +326,36 @@ def test_cooldown(env):
     assert cooldown_ids(st, model, s.values(), now) == {'L06': 'failRest', 'L10': 'failRest'}
 
 
+def test_cooldown_with_the_other_source(env):
+    # もう片方の取り先（ScoreSaber）の遊んだ日（read_other_plays の形）を合わせて数える。渡さなければ（ScoreSaber を使っていない人）今までどおり
+    from core.estimate.assemble import cooldown_ids, _day
+    st, s, model = env
+    now = int(datetime(2026, 11, 10, 12).timestamp())
+    ago = lambda n: now - n * 86400
+    tries = {'L00': [(10, 1), (6, 2)], 'L01': [(9, 2), (6, 2), (2, 1)], 'L02': [(5, 2)], 'L03': [(9, 2), (6, 2), (4, 2)]}
+    with st.tx():
+        for lid, xs in tries.items():
+            for n, end in xs:
+                st.conn.execute('INSERT INTO attempts(leaderboard_id, timeset, acc, end_type, modifiers) VALUES(?,?,?,?,?)',
+                                (lid, ago(n), 0.9, end, ''))
+    model.my_scores = {'L00': {'leaderboard_id': 'L00', 'timeset': ago(10), 'modifiers': ''},
+                       'L01': {'leaderboard_id': 'L01', 'timeset': ago(2), 'modifiers': ''}}
+    alone = {'L01': 'gap', 'L03': 'failRest'}
+    assert cooldown_ids(st, model, s.values(), now) == cooldown_ids(st, model, s.values(), now, {}) == alone
+    other = lambda days, pb=None: {'days': {_day(ago(n)): True for n in days}, 'pb': {'timeset': ago(pb)} if pb else None}
+    cool = lambda **x: cooldown_ids(st, model, s.values(), now, x)
+    # 別々の日を足して数える（2日＋1日で3日 → 休み）。同じ日は1日
+    assert cool(L00=other([8], 8)) == {**alone, 'L00': 'rest'}
+    assert cool(L00=other([10, 6], 6)) == alone
+    # 初めてクリアした日は両方の早い方: ScoreSaber で12日前にクリアしていれば、9・6日前のクリアできなかった日も再プレイの日
+    assert cool(L01=other([12], 12)) == {**alone, 'L01': 'rest'}
+    # もう片方に NF でない自己ベストがあれば再プレイ（クリアできない日が3日でも failRest でなく、4日前の1日目から数える）
+    assert cool(L03=other([4], 4)) == {'L01': 'gap'}
+    assert cool(L02=other([1], 1)) == {**alone, 'L02': 'gap'}
+    # こちらに挑戦の記録が無い譜面（L05）も。もう片方の自己ベストだけで遊んだ日が分からなければ休ませない
+    assert cool(L05=other([1], 1), L06=other([], 1)) == {**alone, 'L05': 'gap'}
+
+
 def test_challenge_cap(env):
     # 範囲の外（pass か1秒のノーツが95%点より上）の曲は、1リストに challenge_max 曲まで。固定した曲は数えるが必ず入れる
     st, s, model = env

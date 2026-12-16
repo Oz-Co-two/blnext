@@ -36,6 +36,57 @@ def test_add_preset_and_switch(ui):
     assert ui.js(ACTIVE) == 'スタンダード'
 
 
+SIM_TABS = "[...document.querySelectorAll('.simGroups .presetTab')].map(b=>b.innerText)"
+SIM_ON = "document.querySelector('.simGroups .presetTab.on')?.innerText"
+SIM_ROWS = "document.querySelectorAll('#main tr.simRow').length"
+
+
+def test_similar_group_tabs(ui):
+    # 似ている人の画面のタブ: 似ている人の計算の設定（serve._similar_groups）が全部のセットで同じなら出さない（「セット」の文字も）。
+    # 違うセットがあれば、同じ値のセットを1つにまとめたタブ（名前を「・」でつなぐ）。押すとそのまとまりの表になり、開いているセットも
+    # 変わる（そのまとまりに開いているセットが無ければ先頭のセット）。セットの並べ替え・足す・アーカイブは出さない
+    s = ui.serve.SETTINGS
+    b = s.add_preset('標準', copy_from='p1')
+    c = s.add_preset('ワンセイバー', copy_from='p1')
+    ui.open('similar')
+    assert ui.js("document.querySelectorAll('#main .presetTabs, #main .presetLbl').length") == 0 and ui.js(SIM_ROWS) > 0
+    s.update({'min_overlap': 500}, preset=c)                        # このセットだけ共通曲が足りず、似ている人がいない
+    ui.open('similar')
+    assert ui.js(SIM_TABS) == ['スタンダード・標準', 'ワンセイバー'] and ui.js(SIM_ON) == 'スタンダード・標準'
+    assert ui.js("document.querySelector('.simGroups .presetLbl').innerText") == 'セット'
+    assert ui.js("document.querySelectorAll('#main .presetTab.add, #main .presetArc, #main [draggable]').length") == 0
+    assert ui.js(SIM_ROWS) > 0
+    ui.click_sel('.simGroups .presetTab', text='ワンセイバー')
+    ui.until(f"{SIM_ON}==='ワンセイバー' && {SIM_ROWS}===0", what='ワンセイバーのまとまりの表（似ている人がいない）')
+    assert s.active_preset() == c
+    ui.click_sel('.simGroups .presetTab', text='スタンダード・標準')   # 開いているセットが無いまとまりは先頭のセットを開く
+    ui.until(f"{SIM_ON}==='スタンダード・標準' && {SIM_ROWS}>0", what='スタンダード・標準のまとまりの表')
+    assert s.active_preset() == 'p1'
+    s.update({'active_preset': b})
+    ui.open('similar')
+    assert ui.js(SIM_ON) == 'スタンダード・標準'
+    ui.click_sel('.simGroups .presetTab', text='スタンダード・標準')   # 開いているセットが入っているまとまりを押しても変えない
+    assert s.active_preset() == b
+    ui.open('recommend')
+    assert ui.js(ACTIVE) == '標準'
+
+
+def test_similar_group_tab_long_name(ui):
+    # 名前をつないで長い時は「…」で切り、全部の名前は title。文字を最大にした狭い幅でもはみ出さない
+    s = ui.serve.SETTINGS
+    names = ['とても長いセットの名前_ABCDEFGHIJKLMNOP', 'もう1つ長いセットの名前_QRSTUVWXYZ']
+    for n in names:
+        s.add_preset(n, copy_from='p1')
+    s.update({'min_overlap': 6}, preset=s.add_preset('ワンセイバー', copy_from='p1'))
+    s.update({'ui_scale': 145})
+    ui.resize(960)
+    ui.open('similar')
+    tab = "document.querySelector('.simGroups .presetTab.on')"
+    assert ui.js(f"{tab}.title") == '・'.join(['スタンダード'] + names)
+    assert ui.js(f"{tab}.scrollWidth > {tab}.clientWidth && getComputedStyle({tab}).textOverflow === 'ellipsis'")
+    assert ui.layout_issues() == []
+
+
 def test_add_preset_dialog_errors_and_escape(ui):
     ui.open('recommend')
     ui.click_sel('.presetTab.add')
@@ -240,7 +291,7 @@ def test_oneclick_all_button(ui, monkeypatch):
     ui.open('recommend')
     ui.click_sel('.presetExtra button', text='全部のセットを BSManager で入れる')
     ui.until(TOAST + ".includes('2個のセットのプレイリストを BSManager に渡しました')", what='渡した知らせ')
-    assert got == ['次回おすすめ', '次回おすすめ（B）']
+    assert got == ['[BL] 次回おすすめ', '[BL] 次回おすすめ（B）']
     monkeypatch.setattr(ui.serve.oneclick, 'handler_app', lambda: None)   # 受けるアプリが無ければ出さない
     ui.open('recommend')
     assert not ui.js("[...document.querySelectorAll('.presetExtra button')].some(b=>b.innerText.includes('で入れる'))")
@@ -287,7 +338,7 @@ def test_export_all_presets(ui):
     ui.click_sel('.presetExtra button', text='全部のセットを書き込む')
     ui.until(TOAST + ".includes('2個のセット')", what='全部書き込んだ知らせ')
     with open(os.path.join(bs, 'Playlists', f'blnext-{pid}.bplist'), encoding='utf-8') as f:
-        assert json.load(f)['playlistTitle'] == '次回おすすめ（B）'
+        assert json.load(f)['playlistTitle'] == '[BL] 次回おすすめ（B）'
     assert os.path.exists(os.path.join(bs, 'Playlists', 'blnext-next.bplist'))
 
 

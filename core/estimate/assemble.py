@@ -14,13 +14,15 @@
 #  4. 枠ごとに並び順の値の高い順に取る（同じ曲の別難易度は1つまで）
 #  5. 足りない枠はもう片方で埋める（比率より曲数を優先）。候補全体が足りなければあるだけ
 #  6. プレイリスト内の並び: 基本の並び（order.default_order。プレイ済み → 新曲 → 未クリア → 挑戦、区分の中はクリアの見込みの高い順）
-import time
+import json, time
 from datetime import date
+from functools import lru_cache
 
 import numpy as np
 
 from . import clear as C
 from .order import default_order
+from .. import sources
 
 RUNNERS_UP = 10      # 次点として見せる数
 YEAR = 365.25 * 86400
@@ -43,11 +45,17 @@ AUTO_STEP = 0.1
 AUTO_MIN_N = 5
 
 
-def marks(store, preset):
-    """利用者の印 {leaderboard_id: 'pin' | 'never'}。固定はそのセットの物、今後出さないは全セット共通（preset=''）"""
+def marks(store, preset, never_keys=None):
+    """利用者の印 {leaderboard_id: 'pin' | 'never'}。固定はそのセットの物、今後出さないは全セット共通（preset=''）。
+    never_keys（曲の鍵 sources.song_key の集合）を渡すと、その曲の譜面も今後出さないにする（BeatLeader と ScoreSaber をまたいで
+    同じ曲を外す。serve.py が両方の DB の印から作って渡す）"""
     out = {r['leaderboard_id']: r['mark'] for r in store.q("SELECT leaderboard_id, mark FROM user_marks WHERE preset=? AND mark='pin'",
                                                              (preset,))}
     out.update({r['leaderboard_id']: 'never' for r in store.q("SELECT leaderboard_id FROM user_marks WHERE mark='never'")})
+    if never_keys:
+        for r in store.q('SELECT leaderboard_id, hash, mode, difficulty FROM leaderboards WHERE status=3'):
+            if sources.song_key(r['hash'], r['mode'], r['difficulty']) in never_keys:
+                out[r['leaderboard_id']] = 'never'
     return out
 
 
@@ -123,13 +131,15 @@ def recent_stars(est, model, modes, now):
     return {'max': max(xs), 'p95': float(np.percentile(xs, 95)) if len(xs) >= RECENT_P95_MIN else None, 'n': len(xs)}
 
 
+@lru_cache(maxsize=1 << 16)   # 同じ記録の日時を組み立てのたびに日に直すので覚えておく
 def _day(ts):
     return date.fromisoformat(C.day_key(ts))
 
 
-def cooldown_ids(store, model, s, now):
+def cooldown_ids(store, model, s, now, other=None):
     """クールダウンで今は出さない曲 {leaderboard_id: 'gap' | 'rest' | 'failRest'}。遊んだ日＝その譜面に挑戦の記録（練習を除く）が
     ある日（0時区切り。clear.day_key。リストの外で遊んだ日も、どのセットで出した曲でも数える）。伸びた・伸びないは問わない。
+    譜面ごとに数える（同じ曲の別の譜面・別のモードは休ませない。2026-12-11 に利用者が決めた）。
     2026-11-01 に利用者と決めた（それまでは「このセットで出力して遊んだのに伸びなかった曲を、直近 cooldown_runs 回の出力について
     外す」。同じ曲が何度も出て面白くない・3回ほど遊ぶとそれ以上伸びない、と利用者が感じていた）:
      - 再プレイ（NF でない自己ベストがある曲。初めてクリアした日から数える）: 最後に遊んだ日から replay_gap_days 日は出さない（gap。
@@ -140,24 +150,30 @@ def cooldown_ids(store, model, s, now):
     根拠（自分の挑戦の記録・約1年。自己ベストは挑戦の記録のクリアから日ごとに組み立て直した。作者のプレイの記録 の 2026-11-01）:
     再プレイでクリアした日に自己ベストを超えた割合は、その前の3週間に遊んだ日が 0日 57%・1日 43%・2日 27%・3日以上 25%。前に
     遊んでからの間が 1〜13日では 31〜34% でほとんど変わらず、14〜29日 42%・30〜89日 53%（間をあけるのは点より飽きないため）。
-    初プレイは 1日目 82%・2日目 40%・3日目 42%・4日目以降 0〜29% がその日にクリアした"""
+    初プレイは 1日目 82%・2日目 40%・3日目 42%・4日目以降 0〜29% がその日にクリアした。
+    ScoreSaber の DB（store.source が 'ss'）には挑戦の記録が無いので、自己ベストを出した日（score_history と今の自己ベストの日時）を
+    遊んだ日とみなす（_pb_days。2026-12-09）。
+    other（read_other_plays。ScoreSaber を使っている人だけ）は、もう片方の取り先の遊んだ日と自己ベスト: 両方の日を合わせて数え、どちらかに
+    NF でない自己ベストがあれば再プレイとする（初めてクリアした日は両方の早い方。2026-12-11 に利用者と決めた。それまでは取り先ごとに数え、
+    BeatLeader のセットで遊んだ曲が ScoreSaber のセットに続けて出ていた）。ScoreSaber だけのランクの譜面は、自己ベストを出した日しか
+    分からない（伸びなかった日・クリアできなかった日は見えない）"""
     gap = s['replay_gap_days']
     streak, rest = s['replay_streak_days'], s['replay_rest_weeks'] * 7
     fails, fail_rest = s['unplayed_fail_days'], s['unplayed_rest_weeks'] * 7
     if not (gap or (streak and rest) or (fails and fail_rest)):
         return {}
     today = _day(now)
-    days = {}   # 譜面 → {日: その日に NF でないクリアがあったか}
-    for a in store.q('SELECT leaderboard_id, timeset, end_type, modifiers FROM attempts WHERE end_type IN (1, 2, 3, 4) AND timeset>0'):
-        d = days.setdefault(a['leaderboard_id'], {})
-        k = _day(a['timeset'])
-        d[k] = d.get(k, False) or (a['end_type'] == 1 and 'NF' not in (a['modifiers'] or '').split(','))
+    days = _played_days(store, model.my_scores)
+    other = other or {}
+    for lid, x in other.items():
+        _add_days(days.setdefault(lid, {}), x['days'])
     out = {}
     for lid, dd in days.items():
         row = model.my_scores.get(lid)
-        if row and 'NF' not in (row.get('modifiers') or '').split(','):
+        pbs = [x for x in (row if _cleared(row) else None, (other.get(lid) or {}).get('pb')) if x]   # 両方の取り先の NF でない自己ベスト
+        if pbs:
             # 初めてクリアした日（挑戦の記録の始まりより前の自己ベストなら、記録の全部の日が再プレイ）から後の日
-            first = min([k for k in dd if dd[k]] + ([_day(row['timeset'])] if row.get('timeset') else []), default=None)
+            first = min([k for k in dd if dd[k]] + [_day(x['timeset']) for x in pbs if x.get('timeset')], default=None)
             ds = sorted(k for k in dd if first is None or k >= first)
             if not ds:
                 continue
@@ -178,18 +194,84 @@ def cooldown_ids(store, model, s, now):
     return out
 
 
-def assemble(est, model, settings, store, session=None, now=None, other_songs=None):
+def _cleared(row):
+    """自分のスコアの行（scores）が、NF でない自己ベストか"""
+    return bool(row) and 'NF' not in (row.get('modifiers') or '').split(',')
+
+
+def _add_days(d, more):
+    """遊んだ日 d（日 → その日に NF でないクリアがあったか）に more を合わせる"""
+    for k, done in more.items():
+        d[k] = d.get(k, False) or done
+
+
+def _played_days(store, my_scores):
+    """その DB の取り先の遊んだ日（cooldown_ids）: 譜面 → {日: その日に NF でないクリアがあったか}。my_scores は自分のスコア（譜面 → 行）"""
+    if getattr(store, 'source', sources.BL) == sources.SS:
+        return _pb_days(store, my_scores)
+    days = {}
+    for a in store.q('SELECT leaderboard_id, timeset, end_type, modifiers FROM attempts WHERE end_type IN (1, 2, 3, 4) AND timeset>0'):
+        d = days.setdefault(a['leaderboard_id'], {})
+        k = _day(a['timeset'])
+        d[k] = d.get(k, False) or (a['end_type'] == 1 and 'NF' not in (a['modifiers'] or '').split(','))
+    return days
+
+
+def _pb_days(store, my_scores):
+    """ScoreSaber の遊んだ日: 譜面 → {日: True}。自己ベストを出した日（score_history の記録と今の自己ベスト。
+    NF の自己ベストは数えない＝初プレイの扱い）"""
+    days = {}
+    rows = [(r['leaderboard_id'], r['timeset']) for r in store.q('SELECT leaderboard_id, timeset FROM score_history WHERE timeset>0')]
+    rows += [(lid, r.get('timeset')) for lid, r in my_scores.items()]
+    for lid, ts in rows:
+        if ts and _cleared(my_scores.get(lid)):
+            days.setdefault(lid, {})[_day(ts)] = True
+    return days
+
+
+def read_other_plays(store, other, player):
+    """クールダウン（cooldown_ids）で合わせて数える、もう片方の取り先の記録を、store の譜面の ID に直した物:
+    {store の譜面の ID: {'days': {日: クリアしたか}, 'pb': NF でない自己ベストの行 {timeset} か None}}。other はもう片方の DB、player は
+    もう片方の自分の ID（どちらかが無ければ None＝もう片方を見ない）。譜面の対応は sources.song_key（hash・モード・難易度）。
+    組み立てを何度も呼ぶ所（serve.py の _draft）では、1回だけ作って assemble に渡す"""
+    if other is None or not player:
+        return None
+    scores = {r['leaderboard_id']: r for r in other.q('SELECT leaderboard_id, timeset, modifiers FROM scores WHERE player_id=?', (player,))}
+    days = _played_days(other, scores)
+    cleared = {lid for lid, r in scores.items() if _cleared(r)}
+    # 譜面の一覧を全部は読まない（応答のたびに呼ぶので。hash は取得の時に小文字にそろえてあり、索引が効く）
+    lbs = 'SELECT leaderboard_id, hash, mode, difficulty FROM leaderboards WHERE %s IN (SELECT value FROM json_each(?))'
+    by_key = {}   # 曲の鍵 → 記録（同じ鍵の譜面が2つ以上あれば合わせる）
+    for r in other.q(lbs % 'leaderboard_id', (json.dumps(sorted(cleared | set(days))),)):
+        lid = r['leaderboard_id']
+        if not r['hash']:
+            continue
+        x = by_key.setdefault(sources.song_key(r['hash'], r['mode'], r['difficulty']), {'days': {}, 'pb': None})
+        _add_days(x['days'], days.get(lid, {}))
+        if lid in cleared and (x['pb'] is None or (scores[lid]['timeset'] or 0) < (x['pb']['timeset'] or 0)):
+            x['pb'] = scores[lid]
+    out = {}
+    for r in store.q(lbs % 'status=3 AND hash', (json.dumps(sorted({k[0] for k in by_key})),)):
+        x = by_key.get(sources.song_key(r['hash'], r['mode'], r['difficulty']))
+        if x:
+            out[r['leaderboard_id']] = x
+    return out
+
+
+def assemble(est, model, settings, store, session=None, now=None, other_songs=None, never_keys=None, other_plays=None):
     """組み立てた結果の dict。settings はセットから見た設定（Settings.view。Settings なら画面で開いているセット）。
     session は画面での一時的な操作 {removed: set, added: set}（そのセットの物。アプリを閉じるまで）。
     other_songs は候補から外す曲の hash の集合（exclude_other_sets がオンの時の、ほかのセットの保存したリストの曲。serve.py が渡す。
-    hash で比べるので同じ曲の別難易度も外す）。固定した曲・入れ替えで選んだ曲は、どのフィルタよりも優先して入れる"""
+    hash で比べるので同じ曲の別難易度も外す）。固定した曲・入れ替えで選んだ曲は、どのフィルタよりも優先して入れる。
+    never_keys は取り先をまたいだ「今後出さない」の曲の鍵（marks）。other_plays はクールダウンで合わせて数えるもう片方の取り先の記録
+    （read_other_plays が作った物。ScoreSaber を使っていなければ None）"""
     s = settings.values()
     preset = getattr(settings, 'preset', None) or s['active_preset']
     now = now or int(time.time())
     session = session or {'removed': set(), 'added': set()}
     other_songs = other_songs or set()
-    mk = marks(store, preset)
-    cool = cooldown_ids(store, model, s, now)
+    mk = marks(store, preset, never_keys)
+    cool = cooldown_ids(store, model, s, now, other_plays)
     modes = set(s['modes'])
     by_id = {c['leaderboard_id']: c for c in est}
     star_min, star_max = s['star_min'], s['star_max']   # ★の範囲（上限は 0 で効かない。下限は 0 で自動＝auto_star_min）

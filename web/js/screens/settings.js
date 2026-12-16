@@ -9,23 +9,29 @@ import { t, tf } from '../i18n.js';
 import { h } from '../util.js';
 import { toast, reload } from '../main.js';
 import * as refresh from '../refresh.js';
+import * as sssetup from '../sssetup.js';
 import { choose as chooseBsDir } from '../bsdir.js';
-import { P, tabs as presetTabs, presetErr, difficultyControl, levelOf, levelName, archive, archiveErr } from '../presets.js';
+import { P, tabs as presetTabs, presetErr, difficultyControl, levelOf, levelName, archive, archiveErr, srcMark, SRC_NAMES, SS_HIDDEN, coolShared } from '../presets.js';
 import * as scale from '../scale.js';
 import { coverButton } from '../cover.js';
+import { langControl } from '../langpack.js';
 import * as update from '../update.js';
 
 const COMMON_GROUPS = [
-  ['basic', '基本', ['player_id', 'country', 'target_country_rank', 'neighbor_display']],
+  // ss_target_country_rank は ScoreSaber のプレイヤーがある時だけ出す（group。ScoreSaber 対応の段階 3）。ホームの表示の取り先（home_source）は
+  // ホームの上の切り替えで変える（設定画面には出さない）
+  ['basic', '基本', ['player_id', 'ss_player_id', 'country', 'target_country_rank', 'ss_target_country_rank', 'neighbor_display']],
   ['pool', '比較範囲（取得する人）', ['pool_above', 'pool_below', 'pool_max']],
   ['output', '出力先', ['beat_saber_dir']],
   ['net', '通信', ['auto_refresh_hours', 'update_check', 'stats_notice']],
   // PlayerData.dat の場所（playerdata_path）と全曲データの取得（fetch_song_details）は出さない: 今はどちらも何も読まない（2026-11-06 に利用者が決めた）。
   // 使い始めたらここへ戻し、LABELS・DESCS（PlayerData.dat は選ぶ処理も）を足し直す。core/settings.py の SPEC は残してある
-  // 表示言語（lang）は出さない: 最初の公開版は日本語だけ（2026-11-05 に利用者が決めた）。英語の訳ができたらここへ戻す
-  ['ui', '画面', ['ui_scale']],
+  // 表示言語（lang）は 2026-12-13 に出した（英語の訳と言語パック。選びは langpack.js の langControl）
+  ['ui', '画面', ['lang', 'ui_scale']],
 ];
+// データの取り先（source）は一番上の欄（切り替えると★の範囲を入れ直す・ScoreSaber のセットでは効かない項目を隠す＝SS_HIDDEN）
 const PRESET_GROUPS = [
+  ['source', 'データの取り先', ['source']],
   ['playlist', 'プレイリスト', ['playlist_title', 'output_filename']],
   ['list', 'リストの条件', ['playlist_size', 'played_ratio', 'max_map_age_years', 'age_filter_unplayed', 'age_filter_played',
     'star_min', 'star_max', 'modes', 'one_diff_per_song', 'replay_gap_days', 'replay_streak_days', 'replay_rest_weeks', 'unplayed_fail_days', 'unplayed_rest_weeks',
@@ -35,7 +41,7 @@ const PRESET_GROUPS = [
     'unplayed_pass_drop', 'unplayed_tech_drop']],
 ];
 const LABELS = {
-  player_id: 'プレイヤーID', country: '国', target_country_rank: '目標の国内順位', neighbor_display: 'ホームに表示する上下の人数',
+  player_id: 'プレイヤーID', ss_player_id: 'ScoreSaber のプレイヤー', source: 'データの取り先', country: '国', target_country_rank: '目標の国内順位', ss_target_country_rank: 'ScoreSaber の目標の国内順位', neighbor_display: 'ホームに表示する上下の人数',
   pool_above: '候補の範囲（自分より上）', pool_below: '候補の範囲（自分より下）', pool_max: '比較する人数（スコアの多い順）',
   playlist_size: '曲数', played_ratio: 'プレイ済みの比率', max_map_age_years: '古い譜面のフィルタ（直近X年）',
   age_filter_unplayed: '古い譜面のフィルタを未プレイにかける', age_filter_played: '古い譜面のフィルタをプレイ済みにかける',
@@ -57,8 +63,11 @@ const LABELS = {
 // 値を変えると何が変わるか（数値は、大きくした時・小さくした時）
 const DESCS = {
   player_id: 'プレイリストを作る BeatLeader のプレイヤー。名前で探して選ぶと、国も合わせて設定し、すぐ取得を始めます。',
+  ss_player_id: 'ScoreSaber のプレイリストも作る時の、ScoreSaber のプレイヤー。選ぶと、上の「更新」で BeatLeader と一緒に ScoreSaber からもデータを取ります（選んだ時もすぐ取得を始めます）。その後、セットごとの「データの取り先」で ScoreSaber を選んだセットが、ScoreSaber のデータでリストを作ります。「外す」と ScoreSaber は使いません（取ったデータは残ります）。',
+  source: 'このセットのリストを、どちらのランキングのデータで作るか。ScoreSaber は、上の「ScoreSaber のプレイヤー」を選ぶと使えます。★の目盛りが違う（同じ譜面で BeatLeader の★は ScoreSaber の約 1.15 倍）ので、切り替えると★の範囲を切り替えた先のデータで入れ直します。ゲームの中のプレイリスト名の頭には [BL]・[SS] の印が付きます。',
   country: '国内順位と比較対象を数える国（2文字の国コード。日本は jp）。プレイヤーを選ぶと自動で合わせます。',
   target_country_rank: 'ホームの「目標まで」に出す順位。取得の時、この順位の人がいるページも取ります。小さく（上の順位に）するほど、目標までの PP の差は大きくなります。',
+  ss_target_country_rank: 'ホームを ScoreSaber の表示にした時の「目標まで」に出す順位（BeatLeader の表示は上の「目標の国内順位」）。ScoreSaber の取得の時、この順位の人がいるページも取ります。小さく（上の順位に）するほど、目標までの PP の差は大きくなります。ScoreSaber のプレイヤーを選ぶと、その人の今の順位から自動で入れます。',
   neighbor_display: 'ホームの「上下の人」に並べる人数（自分の上と下それぞれ）。表示だけで、リストの計算には影響しません。',
   pool_above: '似ている人を探す候補にする、国内順位で自分より上の人の範囲。大きくするとスコアの多い人を広く探せますが、順位の離れた人も入ります。小さくすると順位の近い人に絞られます。この中から「比較する人数」だけを取得します。',
   pool_below: '候補にする、自分より下の人の範囲。大きくすると候補が増え、小さくすると順位の近い人に絞られます。下の人は、自分がまだ取れていない精度の参考にはなりにくい一方、同じくらいの実力の人として役立ちます。',
@@ -67,7 +76,7 @@ const DESCS = {
   auto_refresh_hours: '起動した時、前回の取得からこの時間以上たっていれば、自動で BeatLeader から取り直します。それより短ければ取りに行かず、上の「更新」を押した時だけ取ります。大きくすると通信が減り、小さくすると起動時のデータが新しくなります。0 にすると起動するたびに取ります。',
   update_check: '起動した時に新しい版があるか確かめて、あれば更新内容を見せて更新するか聞きます（GitHub の公開の情報を読むだけで、利用者の情報は送りません）。オフにしても、下の「このアプリについて」の「更新を確認」で確かめられます。',
   stats_notice: 'BeatLeader の統計が非公開の時に、プレイリストを作る・出すたびに小さな画面で警告し、ホームにも知らせを出すか。非公開だと挑戦の記録を読めず、クリアの見込みとクールダウンが効きません。オフにしても警告と知らせが消えるだけで、働きは変わりません。止められるのはここだけです。',
-  lang: '画面の言語。英語の訳はまだ一部だけです。',
+  lang: '画面の言語。「自動」は Windows の表示言語に合わせます（日本語なら日本語・それ以外は English）。ほかの言語は、［言語パック…］から言語パックをインストールすると選べます（足りない訳は英語で出ます）。',
   ui_scale: '画面全体の文字と部品の大きさ。上の帯の「A」のスライダーでも変えられます。大きくすると読みやすくなりますが、1画面に入る量は減ります。ウィンドウが狭い時は、崩れないよう自動で少し控えめにします。',
   playlist_title: 'ゲーム内のプレイリストの一覧に出る名前。セットごとに違う名前にすると、ゲームの中で見分けられます。',
   output_filename: 'Playlists に書き込むファイルの名前（英数字と - _ だけ・最後は .bplist）。セットごとに別の名前にします（同じだと上書きし合うため）。名前を変えると、前の名前のファイルは残ります。',
@@ -80,7 +89,7 @@ const DESCS = {
   star_max: '★がこの値より高い曲は、プレイ済み・未プレイとも入れません（固定した曲は入れます）。大きくすると難しい曲も入り、小さくすると今の実力で取りやすい曲に絞ります。0 にすると上限なしです。下限より下にはできません。値を選ぶ参考に、プレイリストの画面の条件の欄に、最近クリアした曲の★を出します。',
   modes: '候補にする譜面のモード。ワンセイバー用のセットなら OneSaber だけにします。',
   one_diff_per_song: 'オンにすると、同じ曲の別の難易度は1つしか入れません（同じ曲ばかりになるのを防ぎます）。',
-  replay_gap_days: '自己ベストのある曲は、遊んだ日（挑戦の記録がある日。リストの外で遊んだ日も数えます）からこの日数のあいだ入れません（同じ曲が続けて出ないように）。大きくすると同じ曲が出る間があき、小さくすると続けて出やすくなります。0 にするとあけません。',
+  replay_gap_days: '自己ベストのある曲は、遊んだ日（挑戦の記録がある日。リストの外で遊んだ日も数えます。ScoreSaber も使う時は、ScoreSaber で自己ベストを出した日も）からこの日数のあいだ入れません（同じ曲が続けて出ないように）。大きくすると同じ曲が出る間があき、小さくすると続けて出やすくなります。0 にするとあけません。',
   replay_streak_days: '自己ベストのある曲を3週間のうちにこの日数遊んだら（初めてクリアした日から数えます。伸びたかは問いません）、しばらく休ませます（休みの長さは次の項目）。あなたの記録では、3週間で3日目になると自己ベストを超えるのは4回に1回ほどです。大きくすると同じ曲を何度も遊んでから休み、小さくすると早めに休みます。0 にすると休ませません。',
   replay_rest_weeks: '続けて遊んだ曲（上の項目）を、最後に遊んだ日から何週間入れないか。あなたの記録では、1か月ほどあけると半分以上が自己ベストを超えます。大きくすると長く休ませ、小さくすると早く戻ってきます。0 にすると休ませません。',
   unplayed_fail_days: 'まだクリアしていない曲を3週間のうちにこの日数挑戦してクリアできなかったら、しばらく休ませます（間はあけないので、覚えながら続けて挑戦できます）。あなたの記録では、2日目・3日目は4割ほどクリアでき、4日目からは下がります。大きくすると粘って挑戦し、小さくすると早めに休ませます。0 にすると休ませません。',
@@ -89,7 +98,7 @@ const DESCS = {
   unplayed_pass_cap: '未プレイの曲を、pass（BeatLeader のクリアの難しさ）がこの値までの曲に絞ります。基準は、あなたがクリアしてきた曲の pass の分布です（75%点の方が低い＝易しめに絞ります）。難しさのスライダーを動かすと、挑戦枠と一緒に変わります。',
   min_clear: 'その日のうちにクリアできる見込み（あなたの挑戦の記録から求めます）がこの値より低い曲は、プレイ済み・未プレイとも入れません（固定した曲は入れます）。大きくするとクリアしやすい曲だけになり、小さくすると難しい曲も入ります。0 にすると絞りません。難しさのスライダーの「着実」は 80% にします。',
   acc_cap_margin: '曲ごとの精度の上限（近い★＝±0.5 の、あなたのほかの曲の一番の精度）に足す余裕。上限より上の精度は取れないものとして見込みを出すので、自己ベストが上限以上の曲は伸びしろ0で入らず、上限に近い曲は後ろに回ります。大きくすると自分の一番に近い曲・超えた曲にも挑戦し、小さくすると伸びしろのある曲に絞ります。難しさのスライダーを動かすと変わります（着実 0・標準 0.5・チャレンジング 1.0）。',
-  exclude_other_sets: 'オンにすると、ほかのセットのうちこれがオンのセットの今のリストに入っている曲（同じ曲の別の難易度も）を入れません。難しさ違いのセットを並べて遊び比べる時に、同じ曲がかぶらないようにします。',
+  exclude_other_sets: 'オンにすると、ほかのセットのうちこれがオンのセットの今のリストに入っている曲（同じ曲の別の難易度も）を入れません。難しさ違いのセットを並べて遊び比べる時に、同じ曲がかぶらないようにします。同じ曲を外すのは同じデータの取り先のセットどうしだけで、BeatLeader のセットと ScoreSaber のセットの間では外しません。クールダウンの設定（上の5つ）は、取り先に関係なくこれがオンのセット全部で共通になり、どれか1つで変えると全部変わります（オンにした時は、先にオンになっていたセットの値に合わせます）。',
   min_scores: 'ランクのスコアがこれより少ない比較対象の人は、「いつもの実力の曲線」を作れないので使いません。大きくすると確かな人だけになり、小さくすると使える人が増えますが曲線がぶれやすくなります。これより少ない人のスコアは取らないので、小さくした分は次の取得から効きます。',
   self_half_life_days: '自分の曲線を作る時、古いスコアをどれだけ軽く見るか（この日数ごとに重みが半分になります）。小さくすると最近の実力をよく映し、大きくすると昔のスコアも同じくらい使います。',
   min_overlap: '似ているかを比べるのに必要な、自分とその人の共通の曲の数。大きくすると比べ方が確かになりますが似ている人が減り、小さくすると増えますが、たまたま似て見える人も入ります。',
@@ -107,7 +116,7 @@ const DESCS = {
   unplayed_tech_drop: '未プレイの曲（あなたの結果が無い曲）の推定精度を、tech（BeatLeader の配置の複雑さの評価）が基準（あなたがクリアしてきた曲の tech の中央）を超える分 1 あたり何 % 下げるか。tech の高い曲が苦手な人ほど効きます。大きくすると tech の高い未プレイの曲が後ろに回り、小さくすると★の曲線どおりに近づきます。0 にすると下げません（tech の高い曲が苦手でない人は 0 に）。',
 };
 const UNITS = {
-  target_country_rank: '位', neighbor_display: '人', pool_above: '人', pool_below: '人', pool_max: '人', playlist_size: '曲', played_ratio: '%',
+  target_country_rank: '位', ss_target_country_rank: '位', neighbor_display: '人', pool_above: '人', pool_below: '人', pool_max: '人', playlist_size: '曲', played_ratio: '%',
   max_map_age_years: '年（0で無効）', star_min: '★（0で自動）', star_max: '★（0で無効）', challenge_max: '曲まで',
   replay_gap_days: '日（0であけない）', replay_streak_days: '日（0で休ませない）', replay_rest_weeks: '週', unplayed_fail_days: '日（0で休ませない）', unplayed_rest_weeks: '週', min_scores: '件', self_half_life_days: '日',
   min_overlap: '曲', top_similar: '人', min_similar_on_map: '人', stall_play_count: '回', stall_days: '日',
@@ -117,14 +126,18 @@ const UNITS = {
 const STEPS = {star_min: '0.1', star_max: '0.1'};
 const CHOICES = {
   unplayed_pass_cap: {none: '上限なし', p95: 'クリアしてきた曲の95%点まで', p75: 'クリアしてきた曲の75%点まで'},
-  lang: {ja: '日本語', en: 'English'},
+  lang: {auto: '自動'},   // 初期値の表示だけ（選びは langpack.js の langControl が言語の一覧から作る）
+  source: SRC_NAMES,
 };
 // 難しさのスライダー（「リストの条件」の先頭。presets.js の difficultyControl）の説明。値を変えると何が変わるか
 const DIFF_DESC = '動かすと、下の「未プレイ曲の pass の上限」「挑戦枠」「クリアの見込みの下限」「精度の上限の余裕」をまとめて変えます。着実の方へ動かすほど、クリアしやすい曲が中心になり'
   + '（増える総PP の見込みは小さくなります）、チャレンジングの方へ動かすほど、難しい曲・ノーツの多い曲が増えます（クリアできない曲も出やすくなります）。'
   + '個別に変えると「カスタム」になります。';
-// まとめて初期値に戻す時も残す項目（それぞれの欄で変える）
-const KEEP_ON_GROUP_RESET = new Set(['player_id', 'beat_saber_dir', 'lang']);
+// ScoreSaber のセットの難しさのスライダーの説明（pass の上限・クリアの見込みの下限は ScoreSaber では効かないので隠している）
+const DIFF_DESC_SS = '動かすと、下の「挑戦枠」「精度の上限の余裕」をまとめて変えます（ScoreSaber のセットでは、未プレイ曲の pass の上限とクリアの見込みの下限は効きません）。'
+  + 'チャレンジングの方へ動かすほど、難しい曲・ノーツの多い曲が増えます。個別に変えると「カスタム」になります。';
+// まとめて初期値に戻す時も残す項目（それぞれの欄で変える。データの取り先は切り替えると★の範囲も変わるので、取り先の欄だけで変える）
+const KEEP_ON_GROUP_RESET = new Set(['player_id', 'ss_player_id', 'source', 'beat_saber_dir', 'lang']);
 
 const ERRORS = {
   'bad-value': '値が正しくありません（範囲や形式を確かめてください）',
@@ -133,12 +146,16 @@ const ERRORS = {
   'duplicate-filename': 'ほかのセットと同じファイル名です。別の名前にしてください',
   'bad-image': '画像を読めませんでした（PNG か JPEG を選んでください）',
   offline: 'BeatLeader につながりません',
+  'no-ss-player': 'ScoreSaber のプレイヤーがまだありません。上の「ScoreSaber のプレイヤー」で選んでください',
+  'no-player': 'BeatLeader のプレイヤーを先に選んでください',
   network: 'サーバーにつながりません',
   'open-failed': '開けませんでした',
 };
 const errText = code => ERRORS[code] ? t('set.err.' + code, ERRORS[code]) : presetErr(code);
 
-let S = null;   // {values, spec, preset, presets}
+let S = null;   // {values, spec, preset, presets, names, coolGroup}
+// プレイヤーの欄の名前（設定の読み出しの names＝取得したデータの名前）。選んだ直後はまだ取得していないので、選んだ候補の名前を出す
+const NAME_HINT = {};   // 'bl' / 'ss' → {id, name}
 let CTX = null;
 let MAIN = null;
 
@@ -147,9 +164,10 @@ export async function render(main, ctx){
   const r = await api('settings/get');
   if(!r.ok){ main.append(h('p', {class: 'err'}, errText(r.error))); return; }
   S = r;
-  P.list = r.presets.map(p => ({id: p.id, name: p.name, cover: p.cover}));
+  P.list = r.presets.map(p => ({id: p.id, name: p.name, cover: p.cover, source: p.source}));
   P.active = r.preset;
   P.archived = r.archivedCount || 0;
+  P.ss = r.values.ss_player_id || '';
   if(r.difficulty) P.diff = r.difficulty;
   const preset = r.presets.find(p => p.id === r.preset);
   const common = h('section', {class: 'setPart common', id: 'setCommon'},
@@ -221,13 +239,25 @@ async function redraw(scrollTo){
   spy();
 }
 
+const isSs = () => S.values.source === 'ss';
+
 function group([gid, gname, keys]){
+  // ScoreSaber のセットでは効かない項目は出さない（値は残る。初期値に戻すのも出している項目だけ）
+  if(isSs() && S.spec[keys[0]] && S.spec[keys[0]].scope === 'preset') keys = keys.filter(k => !SS_HIDDEN.has(k));
+  if(!S.values.ss_player_id) keys = keys.filter(k => k !== 'ss_target_country_rank');   // ScoreSaber を使わない人には出さない
   const resettable = keys.filter(k => !KEEP_ON_GROUP_RESET.has(k));
   return h('section', {class: 'card', id: 'grp_' + gid},
     h('div', {class: 'cardHead'},
       h('h2', {}, t('set.g.' + gid, gname)),
       resettable.length ? h('button', {class: 'small', onclick: () => resetKeys(resettable)}, t('set.resetGroup', '初期値に戻す')) : null),
-    h('div', {class: 'rows'}, gid === 'list' ? diffRow() : null, keys.map(k => row(k))));
+    h('div', {class: 'rows'}, gid === 'list' ? diffRow() : null, keys.map(k => row(k)), gid === 'source' && isSs() ? ssHiddenNote() : null));
+}
+
+/** ScoreSaber のセットで隠した項目の説明（データの取り先の欄の下） */
+function ssHiddenNote(){
+  const names = [...SS_HIDDEN].map(k => t('set.k.' + k, LABELS[k] || k)).join(t('ui.sep', '・'));
+  return h('div', {class: 'row ssHidden', dataset: {key: 'ss_hidden'}}, h('div', {class: 'what'},
+    h('div', {class: 'desc'}, tf('set.ssHidden', 'ScoreSaber のセットでは、BeatLeader にしか無いデータ（挑戦の記録・pass／tech の評価・FC の精度・プレイ回数）を使う項目は効かないので出していません（{names}）。値は残り、BeatLeader に戻すとまた効きます。クールダウンは、BeatLeader で遊んだ日と ScoreSaber で自己ベストを出した日を合わせて数えます。', {names}))));
 }
 
 // 全曲データ（設定の一番下）: BeatLeader から全部取り直すボタン。ふつうは全曲データで変化を確かめて自動で取るので（core/fetch/refresh.py の _update_maps）、
@@ -254,6 +284,7 @@ function mapsCard(){
       h('div', {class: 'row', dataset: {key: 'maps_refetch'}},
         h('div', {class: 'what'}, h('span', {class: 'lbl'}, t('set.maps.label', 'BeatLeader から全曲データを更新')),
           h('div', {class: 'desc'}, t('set.maps.desc', 'ランク譜面の情報（★・レーティングなど）を、BeatLeader のサーバーから全部取り直します。')),
+          P.ss ? h('div', {class: 'desc mapsSs'}, t('set.maps.ss', 'ScoreSaber のランク譜面は、このボタンでは取り直しません（「更新」の時に、BeatLeader と同じように全曲データで変化を確かめて、変わった時だけ取り直します）。')) : null,
           h('div', {class: 'warn small mapsWarn'}, t('set.maps.warn', 'BeatLeader のサーバーに負担がかかるので、ふだんは押さないでください。アプリが毎日、公開の全曲データ（kinsi55 さんの BeatSaberScrappedData）で変化を確かめ、変わった時だけ自動で取り直します。新しいランク譜面が出てこない、★がおかしいなど、困った時に1回だけ押してください。続けて何度も押さないでください。')),
           h('div', {class: 'desc mapsWhen'}, t('set.maps.last', '最後に BeatLeader から取得: '), h('span', {class: 'when'}, when(m.fetchedAt)),
             t('set.maps.checked', ' ／ 最後に変化を確かめた時: '), h('span', {class: 'when'}, when(m.checkedAt)),
@@ -318,7 +349,7 @@ function diffRow(){
   const def = levelOf(Object.fromEntries(keys.map(k => [k, defaultOf(k)])));
   return h('div', {class: 'row', dataset: {key: 'difficulty'}},
     h('div', {class: 'what'}, h('span', {class: 'lbl'}, t('set.k.difficulty', '難しさ')),
-      h('div', {class: 'desc'}, t('set.d.difficulty', DIFF_DESC))),
+      h('div', {class: 'desc'}, isSs() ? t('set.d.difficultySs', DIFF_DESC_SS) : t('set.d.difficulty', DIFF_DESC))),
     h('div', {class: 'val'},
       difficultyControl(S.values, {preset: S.preset, id: 'set_difficulty', onSaved: v => {
         S.values = v;
@@ -350,10 +381,25 @@ function row(key){
   const unit = UNITS[key] ? h('span', {class: 'unit'}, t('set.u.' + key, UNITS[key])) : null;
   const msg = h('div', {class: 'msg', id: 'msg_' + key});
   const def = h('div', {class: 'def'}, tf('set.default', '初期値: {v}', {v: showValue(key, defaultOf(key))}));
+  // プレイリスト名: ゲームの中では頭に取り先の印（[BL]・[SS]）が付くことを、その名前で見せる（serve.py の gameTitle＝sources.game_title）
+  const mark = key === 'playlist_title' ? h('div', {class: 'def titleMark', id: 'titleMark'}, titleMarkText(S.gameTitle)) : null;
   return h('div', {class: 'row', dataset: {key}},
-    h('div', {class: 'what'}, label, desc),
-    h('div', {class: 'val'}, h('div', {class: 'ctl'}, control(key, spec, val), unit), def, msg));
+    h('div', {class: 'what'}, label, desc, spec.cooldown ? coolShared(S.coolGroup, t('set.k.exclude_other_sets', LABELS.exclude_other_sets)) : null),
+    h('div', {class: 'val'}, h('div', {class: 'ctl'}, control(key, spec, val), unit), mark, def, msg));
 }
+
+/** クールダウンの項目の行を今の値で描き直す（「比べる用のセットどうしで…」を変えて、組に入った・外れた時。入った時は値が組の値になる） */
+function syncCool(before){
+  for(const key of Object.keys(S.spec).filter(k => S.spec[k].cooldown)){
+    const el = document.querySelector('.row[data-key="' + key + '"]');
+    if(!el) continue;
+    el.replaceWith(row(key));
+    if(before[key] !== S.values[key]) flash(document.getElementById('set_' + key));
+  }
+}
+
+const titleMarkText = name => tf('set.titleMark', 'ゲームの中の名前: {name}（頭に「{mark}」を必ず付けます）',
+  {name: name || '', mark: isSs() ? '[SS]' : '[BL]'});
 
 function showValue(key, v){
   if(key === 'ui_scale') return scale.label(v);
@@ -366,6 +412,8 @@ function showValue(key, v){
 
 function control(key, spec, val){
   const id = 'set_' + key;
+  if(key === 'source') return sourceControl(id, val);
+  if(key === 'lang') return langControl(id, val, (v, el) => save(key, v, el));
   if(spec.kind === 'bool'){
     return h('input', {type: 'checkbox', id, checked: !!val, onchange: e => save(key, e.target.checked, e.target)});
   }
@@ -390,6 +438,7 @@ function control(key, spec, val){
   }
   if(spec.kind === 'path') return pathControl(key, val);
   if(key === 'player_id') return playerControl(id, val);
+  if(key === 'ss_player_id') return ssPlayerControl(id, val);
   return h('input', {type: 'text', id, value: val, class: ({country: 'short'})[key] || 'wide',
     onchange: e => save(key, e.target.value.trim(), e.target)});
 }
@@ -451,6 +500,16 @@ function presetCard(p){
       del));
 }
 
+/** プレイヤーの欄の ID の下に出す名前（ID だけでは誰か分かりにくいので。BeatLeader と ScoreSaber で同じ形。段階 3）。
+ *  取得したデータの名前か、選んだ直後は選んだ候補の名前。ID が無ければ空 */
+function nameText(src, val){
+  if(!val) return '';
+  const hint = NAME_HINT[src] && NAME_HINT[src].id === val ? NAME_HINT[src].name : null;
+  const name = (S.names && S.names[src]) || hint;
+  return name ? tf('set.playerName', '名前: {name}', {name}) : t('set.playerNameNone', '名前: まだ取得していません（「更新」の後に出ます）');
+}
+const nameLine = (src, val) => h('div', {class: 'def playerName', dataset: {src}}, nameText(src, val));
+
 // プレイヤーID: 直接入れるか、名前で探して選ぶ（選ぶと国も合わせ、すぐ取得を始める）
 function playerControl(id, val){
   const idInput = h('input', {type: 'text', id, value: val, class: 'mid', inputmode: 'numeric',
@@ -477,6 +536,9 @@ function playerControl(id, val){
     if(!r.ok){ toast(errText(r.error), 'err'); return; }
     S.values = r.values;
     idInput.value = p.id;
+    NAME_HINT.bl = {id: p.id, name: p.name};
+    if(S.names) S.names.bl = null;   // 前の人の名前
+    const nl = document.querySelector('.playerName[data-src=bl]'); if(nl) nl.textContent = nameText('bl', p.id);
     const c = document.getElementById('set_country'); if(c) c.value = r.values.country;
     results.replaceChildren();
     if(CTX && CTX.status) CTX.status.playerId = p.id;
@@ -484,9 +546,104 @@ function playerControl(id, val){
     refresh.start();
   }
   return h('div', {class: 'playerBox'},
-    h('div', {class: 'ctlRow'}, idInput),
+    h('div', {class: 'ctlRow'}, idInput), nameLine('bl', val),
     h('div', {class: 'ctlRow'}, q, h('button', {onclick: search}, t('set.search', '探す'))),
     results);
+}
+
+// ScoreSaber のプレイヤー（2026-12-09。ScoreSaber 対応の段階 2）: ID を直接入れるか、探して選ぶ。探すのは押した時だけ（ss/find は、BeatLeader の
+// 自分と同じ ID の人が ScoreSaber にいない時、BeatLeader の名前を ScoreSaber の検索に送る）。選ぶとすぐ取得を始める（BeatLeader と並べて ScoreSaber も）
+const SS_FIND_ERR = {offline: 'ScoreSaber につながりません', 'no-player': 'BeatLeader のプレイヤーを先に選んでください', 'bad-request': '名前は3文字以上（ID は数字）で入れてください'};
+function ssPlayerControl(id, val){
+  const idInput = h('input', {type: 'text', id, value: val, class: 'mid', inputmode: 'numeric',
+    'data-i18n-ph': 'set.ssIdPh', placeholder: 'ScoreSaber の ID（数字）',
+    onchange: e => save('ss_player_id', e.target.value.trim(), e.target)});
+  const results = h('div', {class: 'results ssResults'});
+  const q = h('input', {type: 'text', class: 'mid', 'data-i18n-ph': 'set.ssSearchPh', placeholder: 'ScoreSaber の名前か ID',
+    onkeydown: e => { if(e.key === 'Enter') find(q.value.trim()); }});
+  const nSs = S.presets.filter(p => p.values && p.values.source === 'ss').length;
+  let armed = null;
+  const off = h('button', {class: 'small ssOff', disabled: !val, onclick: async () => {
+    if(nSs && !armed){   // ScoreSaber のセットがある時は2回押して外す（そのセットはリストを作れなくなる）
+      off.textContent = tf('set.ssOffConfirm', 'ScoreSaber のセットが {n} 個あります（リストを作れなくなります）。もう一度押すと外します', {n: nSs});
+      armed = setTimeout(() => { armed = null; off.textContent = t('set.ssOff', '外す'); }, 5000);
+      return;
+    }
+    clearTimeout(armed); armed = null;
+    const r = await api('settings/save', {changes: {ss_player_id: ''}});
+    if(!r.ok){ toast(errText(r.error), 'err'); return; }
+    toast(t('set.ssOffDone', 'ScoreSaber のプレイヤーを外しました（取ったデータは残ります）'), 'ok');
+    redraw();
+  }}, t('set.ssOff', '外す'));
+  async function find(name){
+    if(name !== undefined && name.length < 2){ results.replaceChildren(h('p', {class: 'mute small'}, t('set.searchShort', '2文字以上入れてください'))); return; }
+    results.replaceChildren(h('p', {class: 'mute small'}, t('set.searching', '探しています…')));
+    const r = await api('ss/find', name === undefined ? {} : {name});
+    if(!r.ok){
+      results.replaceChildren(h('p', {class: 'err small'}, SS_FIND_ERR[r.error] ? t('set.ssErr.' + r.error, SS_FIND_ERR[r.error])
+        : tf('set.ssErr', '探せませんでした（{e}）', {e: r.error})));
+      return;
+    }
+    if(!r.players.length){
+      results.replaceChildren(h('p', {class: 'mute small'}, t('set.ssNone', '見つかりませんでした。ScoreSaber の表示名か ID で探してください')));
+      return;
+    }
+    const lead = r.match === 'id' ? t('set.ssById', 'BeatLeader と同じ ID の人が ScoreSaber にいました')
+      : r.match === 'name' ? t('set.ssByName', 'BeatLeader の名前で ScoreSaber を探しました。自分を選んでください') : null;
+    results.replaceChildren(lead ? h('p', {class: 'mute small'}, lead) : '', ...r.players.map(p => h('div', {class: 'result'},
+      h('span', {class: 'name'}, p.name),
+      h('span', {class: 'mute'}, (p.country || '').toUpperCase()),
+      h('span', {class: 'mute num'}, tf('set.resultRank', '世界 #{r}', {r: p.rank ?? '—'})),
+      h('span', {class: 'mute num'}, (p.pp ?? 0).toLocaleString('ja-JP', {maximumFractionDigits: 2}) + ' PP'),
+      h('button', {class: 'small', onclick: () => choose(p)}, t('set.choose', 'この人にする')))));
+  }
+  async function choose(p){
+    // 目標の国内順位も、その人の今の順位から入れる（初回の準備の BeatLeader と同じ決め方。サーバーの ss/find の target）
+    const r = await api('settings/save', {changes: {ss_player_id: p.id, ...(p.target ? {ss_target_country_rank: p.target} : {})}});
+    if(!r.ok){ toast(errText(r.error), 'err'); return; }
+    P.ss = p.id;
+    NAME_HINT.ss = {id: p.id, name: p.name};
+    toast(tf('set.ssChosen', '{name} さんにしました。BeatLeader と一緒に ScoreSaber からもデータを取得します（次からは上の「更新」で両方を取ります）。', {name: p.name}), 'ok');
+    refresh.start();
+    redraw();
+  }
+  // ScoreSaber の準備（sssetup.js。プレイヤーを選ぶ → 取得 → ScoreSaber の3つのセット。もうある物は作り直さない）。閉じると描き直す
+  const wizard = h('button', {class: 'small ssWizard', onclick: () => sssetup.open((CTX && CTX.status) || {}, false),
+    title: t('set.ssWizardTip', 'プレイヤーを選ぶ → 取得 → ScoreSaber の難しさ違いの3つのプレイリスト、を順に進めます（もうあるセットは作り直しません）')},
+  t('set.ssWizard', 'ScoreSaber の準備を開く'));
+  return h('div', {class: 'playerBox ssBox'},
+    h('div', {class: 'ctlRow'}, idInput, off), nameLine('ss', val),
+    h('div', {class: 'ctlRow'}, wizard),
+    h('div', {class: 'ctlRow'}, h('button', {class: 'ssFindMe', onclick: () => find(undefined)}, t('set.ssFindMe', 'BeatLeader の自分から探す'))),
+    h('div', {class: 'ctlRow'}, q, h('button', {class: 'ssSearch', onclick: () => find(q.value.trim())}, t('set.search', '探す'))),
+    results);
+}
+
+// データの取り先（セットごと）: BeatLeader / ScoreSaber。ScoreSaber のプレイヤーが無い時は ScoreSaber を選べず、選ぶ所へ案内する。
+// 切り替えると、サーバーが★の範囲を切り替えた先のデータで入れ直す（serve.py の _refill_stars）。隠す項目が変わるので描き直す
+function sourceControl(id, val){
+  const can = !!S.values.ss_player_id;
+  const opt = (v, label) => h('label', {class: 'chk srcOpt'},
+    h('input', {type: 'radio', name: 'set_source', id: v === 'bl' ? id : null, value: v, checked: v === val,
+      disabled: v === 'ss' && !can && val !== 'ss', onchange: () => setSource(v)}), srcMark(v), h('span', {}, label));
+  return h('div', {class: 'srcBox'},
+    h('div', {class: 'srcOpts', role: 'radiogroup'}, opt('bl', SRC_NAMES.bl), opt('ss', SRC_NAMES.ss)),
+    can ? null : h('div', {class: 'mute small srcNeed'}, t('set.srcNeed', 'ScoreSaber を選ぶには、先に'),
+      h('button', {class: 'small linkBtn', onclick: () => { const el = document.querySelector('.row[data-key="ss_player_id"]'); if(el) el.scrollIntoView({block: 'center'}); }},
+        t('set.srcNeedLink', '「ScoreSaber のプレイヤー」')),
+      t('set.srcNeed2', 'を選んでください（全部のセットで共通の「基本」）。')));
+}
+
+async function setSource(v){
+  const r = await api('settings/save', {changes: {source: v}, preset: S.preset});
+  if(!r.ok){ toast(errText(r.error), 'err'); await redraw(); return; }
+  const st = r.stars || {}, name = SRC_NAMES[v];
+  const star = x => x ? '★' + x : t('set.srcAuto', '自動');
+  toast(st.kept ? tf('set.srcDone', '{name} に切り替えました。', {name})
+    : st.level ? tf('set.srcStars', '{name} に切り替えました。★の範囲を {name} の★で入れ直しました（{lo}〜{hi}）。', {name, lo: star(st.min), hi: st.max ? '★' + st.max : t('set.srcNoMax', '上限なし')})
+    : st.noData ? tf('set.srcNoData', '{name} に切り替えました。★の範囲は空にしました（{name} のデータを取得した後に、必要なら入れ直してください）。', {name})
+    : tf('set.srcCleared', '{name} に切り替えました。★の範囲は空にしました（下限は自動・上限なし）。', {name}), 'ok');
+  await redraw();
 }
 
 function pathControl(key, val){
@@ -514,7 +671,23 @@ async function save(key, value, el){
     return;
   }
   setMsg(key, '');
+  const before = S.values;
   S.values = r.values;
+  S.coolGroup = r.coolGroup;
+  if(key === 'exclude_other_sets') syncCool(before);
+  if(r.gameTitle){ S.gameTitle = r.gameTitle; const m = document.getElementById('titleMark'); if(m) m.textContent = titleMarkText(r.gameTitle); }
+  if(key === 'player_id' || key === 'ss_player_id'){   // ID を直に入れた: 名前はまだ分からない（取得の後に出る）
+    const src = key === 'player_id' ? 'bl' : 'ss';
+    if(S.names) S.names[src] = null;
+    const nl = document.querySelector('.playerName[data-src=' + src + ']');
+    if(nl) nl.textContent = nameText(src, value);
+  }
+  if(key === 'ss_player_id'){   // 取り先の欄（ScoreSaber を選べるか）・タブの印が変わる
+    P.ss = value;
+    if(value) refresh.start();
+    flash(el);
+    return redraw();
+  }
   if(key === 'stats_notice' && CTX && CTX.status) CTX.status.statsNotice = r.values.stats_notice;   // ホームの知らせにその場で効かせる（警告は毎回サーバーに聞く。stats.js）
   if(P.diff.levels.some(l => key in l.values)) syncDiff();   // 難しさの段階が変わる（合わなくなればカスタム）
   if(key === 'lang') return reload();

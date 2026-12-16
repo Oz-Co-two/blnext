@@ -27,10 +27,10 @@ class FakeWebview:
 
 def test_api_has_no_way_to_pass_a_path():
     # pywebview は '_' で始まらないメソッドを全部画面へ見せる。場所を JS から渡せる口が無いこと（仕様書の「プレイリスト出力」）
-    # 「ファイルに保存」が受けるのはセットの id だけ（保存先はネイティブのダイアログで選ぶ）
+    # 「ファイルに保存」が受けるのはセットの id だけ（保存先はネイティブのダイアログで選ぶ）。言語パックも何も受けない（ダイアログで選ぶ）
     api = app._make_api(Settings(tempfile.mkdtemp()), FakeWebview(None))
     public = {n for n in dir(api) if not n.startswith('_')}
-    assert public == {'pick_beat_saber_dir', 'pick_playerdata', 'save_playlist', 'quit_app'}
+    assert public == {'pick_beat_saber_dir', 'pick_playerdata', 'save_playlist', 'pick_lang_pack', 'quit_app'}
     for n in public:
         assert inspect.getfullargspec(getattr(api, n)).args == (['self', 'preset'] if n == 'save_playlist' else ['self'])
 
@@ -361,7 +361,7 @@ def test_main_opens_window_with_token_url(tmp_path, main_env, monkeypatch):
     assert win.url == serve.access_url(main_env[0].httpd.server_address[1])
     assert main_env[0].kw['bind'] == '127.0.0.1'   # 外から繋げない
     assert win.kw['min_size'] == (960, 640)
-    assert {n for n in dir(win.kw['js_api']) if not n.startswith('_')} == {'pick_beat_saber_dir', 'pick_playerdata', 'save_playlist', 'quit_app'}
+    assert {n for n in dir(win.kw['js_api']) if not n.startswith('_')} == {'pick_beat_saber_dir', 'pick_playerdata', 'save_playlist', 'pick_lang_pack', 'quit_app'}
     assert seen['page'] == 200 and seen['status']['ok']
     assert os.environ['BLN_DATA_DIR'] == str(tmp_path)   # serve.py が読む書き込み先
     assert main_env[0].stopped and closed(main_env[0].httpd)   # 窓を閉じたらサーバーを止めて、待ち受けも閉じる

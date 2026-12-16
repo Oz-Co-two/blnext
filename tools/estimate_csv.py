@@ -1,8 +1,9 @@
 """推定（core/estimate）の結果を CSV に出して目で確かめる開発用の道具（仕様書「推定はまず結果をCSVで出して目で確かめ」）。
 
-使い方: .venv-build/Scripts/python.exe -X utf8 tools/estimate_csv.py [--data <書き込み先>] [--out <CSV>] [--preset p2]
-  取得済みの DB（--data の data/blnext.db）を読む。CSV は Excel で開けるよう BOM 付き UTF-8。
-  計算の設定は --preset のセット（省略時は画面で開いているセット）の物を使う。
+使い方: .venv-build/Scripts/python.exe -X utf8 tools/estimate_csv.py [--data <書き込み先>] [--out <CSV>] [--preset p2] [--source ss] [--list]
+  取得済みの DB（--data の data/blnext.db。--source ss なら ScoreSaber の data/blnext-ss.db）を読む。CSV は Excel で開けるよう BOM 付き UTF-8。
+  計算の設定は --preset のセット（省略時は画面で開いているセット）の物を使う（--source ss の時は、セットの取り先に依らず ScoreSaber の
+  DB と ss_player_id で推定する）。--list はそのセットの条件で組み立てたリスト（assemble）も出す。
 """
 import argparse, csv, os, sys, time
 
@@ -15,12 +16,16 @@ def main():
     ap.add_argument('--data', default=ROOT)
     ap.add_argument('--out', default='')
     ap.add_argument('--preset', default=None)
+    ap.add_argument('--source', default='bl', choices=('bl', 'ss'))
+    ap.add_argument('--list', action='store_true')
     a = ap.parse_args()
     data = os.path.abspath(a.data)
+    from core import sources
     from core.settings import Settings
     from core.store.db import Store
     from core.estimate import model as M, recommend as R
-    st = Store(os.path.join(data, 'data', 'blnext.db'))
+    from core.estimate.assemble import assemble, read_other_plays
+    st = Store(os.path.join(data, 'data', sources.DB_FILES[a.source]), source=a.source)
     s = Settings(os.path.join(data, 'config')).view(a.preset)
     print('セット:', s.preset)
     now = int(time.time())
@@ -57,6 +62,19 @@ def main():
             r['kind'], (r['song'] or '')[:34], r['difficulty'], r['stars'],
             '%.2f%%' % (100 * r['best_acc']) if r['best_acc'] else '—', 100 * r['est_acc'], r['gain'],
             '%.0f%%' % (100 * r['p_up']) if r['p_up'] is not None else '—', r['rank_up'], r['confidence'], ','.join(r['flags'])))
+    if a.list:
+        # クールダウンは、もう片方の取り先の遊んだ日も合わせて数える（アプリと同じ。ScoreSaber を使っていなければ見ない＝serve.py の _other_plays）
+        other = sources.other_of(a.source)
+        player, path = sources.player_of(s.values(), other), os.path.join(data, 'data', sources.DB_FILES[other])
+        ost = Store(path, source=other) if player and os.path.exists(path) else None
+        res = assemble(rows, m, s, st, other_plays=read_other_plays(st, ost, player))
+        f = res['filters']
+        print('\nリスト（%s）: %d曲・見込み +%.1fPP・★の範囲 %s〜%s（自動の下限 %s）・挑戦 %s・クールダウンで外した %s' % (
+            s.preset, len(res['items']), res['summary']['gain'], f['starMin'], f['starMax'], f['starMinAuto'], f['challenge'], f['cooldown']))
+        for r in res['items']:
+            print('  %-8s %-34s %-10s ★%5.2f 自己ベスト %6s → 推定 %6.2f%%  +%6.2fPP %s' % (
+                r['kind'], (r['song'] or '')[:34], r['difficulty'], r['stars'],
+                '%.2f%%' % (100 * r['best_acc']) if r['best_acc'] else '—', 100 * r['est_acc'], r['gain'], ','.join(r['flags'])))
 
 
 if __name__ == '__main__':

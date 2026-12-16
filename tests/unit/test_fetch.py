@@ -151,6 +151,47 @@ def test_changes_survive_refresh_without_changes(tmp_path):
     assert [x['leaderboard_id'] for x in h['improved']] == ['LB004'] and h['passed'] == []
 
 
+def test_improved_songs_survive_rank_moves(tmp_path):
+    # 遊んでいない取得で、順位だけが動いても（上の人がランキングからいなくなった・下の人に抜かれた）、伸ばした曲は消えない。
+    # 抜いた人・抜かれた人も、最後に曲を伸ばす前の取得から数える
+    fake = FakeBL()
+    st, s, r = make(tmp_path, fake)
+    r.run_sync()
+    first = views.home(st, s)['dataAt']
+    rank = views.home(st, s)['me']['countryRank']
+    fake.my_scores['LB003'] = {'acc': 0.99, 'time': first + 1}
+    r.run_sync()
+    gone = fake.players.pop(5)                           # 自分より上の人がいなくなった（自分の PP はそのまま）
+    r.run_sync()
+    h = views.home(st, s)
+    assert gone['id'] != fake.self_id and h['me']['countryRank'] == rank - 1
+    assert h['prevAt'] == first and [x['leaderboard_id'] for x in h['improved']] == ['LB003']
+    i = next(i for i, p in enumerate(fake.players) if p['id'] == fake.self_id)
+    me, low = fake.players[i], fake.players[i + 1]       # 下の人に抜かれた
+    low['pp'] = me['pp'] + 0.5
+    fake.players[i:i + 2] = [low, me]
+    r.run_sync()
+    h = views.home(st, s)
+    assert h['prevAt'] == first and [x['leaderboard_id'] for x in h['improved']] == ['LB003']
+    assert h['me']['countryRank'] == rank and h['me']['prevCountryRank'] == rank
+    assert [x['name'] for x in h['passedBy']] == [low['name']]
+
+
+def test_rank_moves_without_improved_songs(tmp_path):
+    # さかのぼれる回に伸ばした曲が1つも無ければ、順位などが変わった一番新しい取得と比べる（その後の変化の無い取得で消えない）
+    fake = FakeBL()
+    st, s, r = make(tmp_path, fake)
+    r.run_sync()
+    r.run_sync()
+    before = views.home(st, s)['dataAt']
+    fake.players.pop(5)
+    r.run_sync()
+    r.run_sync()
+    h = views.home(st, s)
+    assert h['prevAt'] == before and h['improved'] == []
+    assert h['me']['prevCountryRank'] == h['me']['countryRank'] + 1
+
+
 def test_changes_without_any_change(tmp_path):
     # どこまでさかのぼっても変化が無ければ、直前の取得と比べる（「ありません」）
     fake = FakeBL()
@@ -179,8 +220,10 @@ def test_first_clear_is_shown(tmp_path):
     fake.my_scores[new] = {'acc': 0.95, 'time': t + 2}       # リストの外の曲を初めてクリア
     r.run_sync()
     h = views.home(st, s)
-    assert h['prevAt'] == t and [x['leaderboard_id'] for x in h['improved']] == [new, 'LB003']   # 新しい順
     by = {x['leaderboard_id']: x for x in h['improved']}
+    assert h['prevAt'] == t and sorted(by) == sorted([new, 'LB003'])
+    # 並びは総PP の増えの大きい順（views._improved_since。画面はこの順のまま出す）
+    assert [x['leaderboard_id'] for x in h['improved']] == sorted(by, key=lambda k: -by[k]['gain'])
     x = by[new]
     assert x['firstClear'] and (x['old_acc'], x['old_pp'], x['old_timeset']) == (None, None, None)
     assert x['acc'] == 0.95 and x['ranked'] and x['pp'] > 0 and 0 < x['gain'] <= x['pp'] + 1e-9
@@ -242,21 +285,24 @@ def test_improved_since_kinds(tmp_path):
         ('L5', 0.70, 0, t - 800, t - 400, 'NF'), ('L5', 0.86, 85, t + 800, t + 1000, ''),     # NF の自己ベストしか無かった曲: 伸ばした
         ('L6', 0.75, 0, t + 900, t + 1000, 'NF'),                                               # 初めての自己ベストが NF: 初クリア（PP は 0）
         ('L7', 0.90, 95, t - 900, t - 400, ''), ('L7', 0.91, 96, t - 50, t + 1000, ''),        # 前の取得で取りこぼした直前のプレイ: 今までどおり
+        ('L8', 0.74, 0, t + 850, t + 1000, 'NF'),                                               # L6 より前の NF の初クリア（総PP の増えが L6 と同じ 0）
     ])
     out, total = views._improved_since(st, t, 'me')
-    assert [x['leaderboard_id'] for x in out] == ['L6', 'L5', 'L4', 'L2', 'L1', 'L7']   # 新しい順。L3 は出さない
+    # 並びは総PP の増え（gain）の大きい順（2026-12-08 の利用者の要望）。同じ値（L6・L8 の 0）なら新しい順。L3 は出さない
+    assert [x['leaderboard_id'] for x in out] == ['L5', 'L2', 'L1', 'L4', 'L7', 'L6', 'L8']
+    assert [x['gain'] for x in out] == sorted((x['gain'] for x in out), reverse=True)
     by = {x['leaderboard_id']: x for x in out}
-    assert {k for k, x in by.items() if x['firstClear']} == {'L2', 'L6'}
+    assert {k for k, x in by.items() if x['firstClear']} == {'L2', 'L6', 'L8'}
     assert (by['L2']['acc'], by['L2']['old_acc'], by['L2']['old_pp'], by['L2']['old_timeset']) == (0.85, None, None, None)
     assert (by['L4']['old_acc'], by['L4']['old_timeset']) == (0.80, t - 700)
     assert (by['L1']['old_acc'], by['L5']['old_acc'], by['L7']['old_acc']) == (0.90, 0.70, 0.90)
     # 総PP: 前の取得の時点の並び（昔のプレイの L3 も入る）に新しい自己ベストを入れた差。初クリアは並びに足すだけ
     base = {'L1': 100, 'L3': 90, 'L4': 70, 'L5': 0, 'L7': 95}
-    new = {'L1': 110, 'L2': 80, 'L4': 75, 'L5': 85, 'L6': 0, 'L7': 96}
+    new = {'L1': 110, 'L2': 80, 'L4': 75, 'L5': 85, 'L6': 0, 'L7': 96, 'L8': 0}
     assert total == pytest.approx(review.total({**base, **new}) - review.total(base))
     for lid, pp in new.items():
         assert by[lid]['pp'] == pp and by[lid]['gain'] == pytest.approx(review.total({**base, lid: pp}) - review.total(base)), lid
-    assert by['L2']['gain'] > 0 and by['L6']['gain'] == 0
+    assert by['L2']['gain'] > 0 and by['L6']['gain'] == by['L8']['gain'] == 0
 
 
 def test_improved_in_lists(tmp_path):

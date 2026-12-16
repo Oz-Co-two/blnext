@@ -98,9 +98,18 @@ def test_recommend_map_features_and_range(server, data):
     assert c['njs'] and c['bpm'] and c['nps'] and c['notes'] == 500 and c['pass_rating'] and c['tags']
     assert set(r['range']) == {'pass', 'tech', 'acc', 'nps', 'njs'}
     assert all(v['p95'] <= v['max'] for v in r['range'].values())
-    played = [x for x in r['items'] + r['runnersUp'] if x['kind'] == 'played']
-    assert played and all(x['replay'] for x in played)                       # 自分のスコアの ID がある
-    assert not any(x['replay'] for x in r['items'] + r['runnersUp'] if x['kind'] == 'unplayed')
+
+
+def test_saved_list_of_older_version(server, data):
+    # 前の版で保存したリストの曲には、もう使わない項目（replay）がある: そのまま読めて、画面には渡さない・「作り直すと変わる」にもならない
+    lst = json.loads(serve.STORE.q1("SELECT payload FROM rec_lists WHERE preset='p1'")['payload'])
+    for c in lst['items'] + lst['runnersUp']:
+        c['replay'] = c['kind'] == 'played'
+    with serve.STORE.tx():
+        serve.STORE.conn.execute("UPDATE rec_lists SET payload=? WHERE preset='p1'", (json.dumps(lst),))
+    r = call(server, 'recommend')
+    assert ids(r['items']) == ids(lst['items']) and r['pending'] is None
+    assert not any('replay' in c for c in r['items'] + r['runnersUp']) and any(c.get('jd_state') for c in r['items'])
 
 
 def test_recommend_tried_unplayed(server, data):
@@ -127,14 +136,16 @@ def test_open_beatleader_pages(server, data, monkeypatch):
     unplayed = next(x for x in r['items'] + r['runnersUp'] if x['kind'] == 'unplayed')
     sid = serve.STORE.q1('SELECT score_id FROM scores WHERE player_id=? AND leaderboard_id=?',
                          (serve.SETTINGS.values()['player_id'], played['leaderboard_id']))['score_id']
-    assert call(server, 'open/beatleader', {'id': played['leaderboard_id'], 'what': 'replay'})['ok']
+    # 自分のリプレイ（open/replay。調べ方は test_my_replay.py）
+    assert call(server, 'replay/find', {'source': 'bl', 'id': played['leaderboard_id'], 'to': 'bl'}) == {'ok': True, 'state': 'ok', 'sure': True}
+    assert call(server, 'open/replay', {'source': 'bl', 'id': played['leaderboard_id'], 'to': 'bl'})['ok']
     assert call(server, 'open/beatleader', {'id': unplayed['leaderboard_id'], 'what': 'leaderboard'})['ok']
     assert opened == ['https://replay.beatleader.com/?scoreId=%d' % sid,
                       'https://beatleader.com/leaderboard/global/%s/1' % unplayed['leaderboard_id']]
-    # 遊んでいない曲のリプレイ・知らない譜面・知らない種類・URL を渡す、はどれも開かない
-    assert call(server, 'open/beatleader', {'id': unplayed['leaderboard_id'], 'what': 'replay'})['error'] == 'no-replay'
+    # 遊んでいない曲のリプレイ（ネットに出ないので確かめられない）・知らない譜面・知らない種類・URL を渡す、はどれも開かない
+    assert call(server, 'open/replay', {'source': 'bl', 'id': unplayed['leaderboard_id'], 'to': 'bl'})['error'] == 'replay-unknown'
     for body in ({'id': 'nope', 'what': 'leaderboard'}, {'id': played['leaderboard_id'], 'what': 'url'},
-                 {'id': ['x'], 'what': 'replay'}, {'url': 'https://example.com/', 'what': 'leaderboard'}):
+                 {'id': played['leaderboard_id'], 'what': 'replay'}, {'id': ['x'], 'what': 'leaderboard'}, {'url': 'https://example.com/', 'what': 'leaderboard'}):
         assert call(server, 'open/beatleader', body)['error'] == 'bad-request'
     assert len(opened) == 2
 
@@ -210,7 +221,7 @@ def test_export_writes_playlist(server, data):
     r = call(server, 'export')
     assert r['ok'] and r['path'] == str(data / 'FakeBeatSaber' / 'Playlists' / 'blnext-next.bplist')
     pl = read_json(r['path'])
-    assert pl['playlistTitle'] == '次回おすすめ' and len(pl['songs']) == r['songs'] > 0 and r['items'] == len(rec['items'])
+    assert pl['playlistTitle'] == '[BL] 次回おすすめ' and len(pl['songs']) == r['songs'] > 0 and r['items'] == len(rec['items'])
     assert pl['image'].startswith('data:image/png;base64,')
     assert os.path.dirname(r['copy']) == str(data / 'exports') and os.path.isfile(r['copy'])   # 控え
     # 出力の記録（次回の振り返り・クールダウンに使う）
@@ -330,7 +341,7 @@ def test_export_all_writes_each_preset(server, data):
     assert [x['ok'] for x in r['results']] == [True, True]
     pl = data / 'FakeBeatSaber' / 'Playlists'
     a, b = read_json(pl / 'blnext-next.bplist'), read_json(pl / 'blnext-p2.bplist')
-    assert a['playlistTitle'] == '次回おすすめ' and b['playlistTitle'] == '次回おすすめ（B）'
+    assert a['playlistTitle'] == '[BL] 次回おすすめ' and b['playlistTitle'] == '[BL] 次回おすすめ（B）'
     assert a['customData']['syncURL'] != b['customData']['syncURL']   # BSManager が別のプレイリストとして扱う印
     runs = serve.STORE.q("SELECT r.preset, e.method FROM exports e JOIN recommendation_runs r USING(run_id) ORDER BY e.rowid DESC LIMIT 2")
     assert sorted(x['preset'] for x in runs) == ['p1', 'p2'] and {x['method'] for x in runs} == {'write'}
@@ -409,7 +420,7 @@ def test_export_oneclick_all(server, data, monkeypatch):
     monkeypatch.setattr(serve.SHELF, 'wait_fetched', lambda tok, timeout: waits.append(timeout) or wait(tok, timeout))
     r = call(server, 'export/oneclick/all')
     assert r['app'] == 'BSManager' and [(x['preset'], x['ok']) for x in r['results']] == [('p1', True), ('p2', True)]
-    assert got == ['次回おすすめ', '次回おすすめ（B）'] and len(waits) == 1   # 待つのは2つ目を渡す前だけ
+    assert got == ['[BL] 次回おすすめ', '[BL] 次回おすすめ（B）'] and len(waits) == 1   # 待つのは2つ目を渡す前だけ
     runs = serve.STORE.q("SELECT r.preset, e.method, e.path FROM exports e JOIN recommendation_runs r USING(run_id) ORDER BY e.rowid DESC LIMIT 2")
     assert sorted(x['preset'] for x in runs) == ['p1', 'p2'] and {x['method'] for x in runs} == {'oneclick'}
     assert {x['path'] for x in runs} == {'BSManager: blnext-next.bplist', 'BSManager: blnext-p2.bplist'}
@@ -668,6 +679,24 @@ def test_hidden_settings_do_not_rebuild_list(server, data):
     assert call(server, 'settings/save', {'changes': {'playerdata_path': 'C:\\other.dat'}})['error'] == 'not-allowed'
 
 
+def test_improved_width_is_kept_and_does_not_rebuild_list(server, data):
+    # ホームの「自分が伸ばした曲」の列の幅（つまみで決める・設定画面には出さない。2026-12-13）は、覚えてホームの応答で返す
+    # （範囲はつまみが止める所）。リストの中身に効かないので、変えても保存したリストを作り直さない（_NOT_LIST_KEYS）
+    first = fresh(server)
+    lid = first['items'][0]['leaderboard_id']
+    age()
+    data_changed(lid)
+    assert call(server, 'home')['improvedWidth'] == {'value': 0, 'min': 320, 'max': 800}   # 0＝窓に合わせる（初期値）
+    assert call(server, 'settings/save', {'changes': {'home_improved_width': 480}})['ok']
+    assert call(server, 'home')['improvedWidth']['value'] == 480
+    r = call(server, 'recommend')
+    assert r['madeAt'] == 1 and r['items'] == first['items'] and r['pending']
+    for bad in (319, 801, -1, 480.5, '480', True):   # 範囲の外・壊れた値は受けない（0 は受ける）
+        assert call(server, 'settings/save', {'changes': {'home_improved_width': bad}})['error'] == 'bad-value', bad
+    assert call(server, 'settings/save', {'changes': {'home_improved_width': 0}})['ok']
+    assert call(server, 'home')['improvedWidth']['value'] == 0
+
+
 def test_action_rebuilds_with_current_data(server, data):
     # 画面の操作は利用者が決めたことなので、今のデータで作り直す（データの変化で外れる曲も外れる）
     first = fresh(server)
@@ -883,6 +912,50 @@ def test_similar_with_data(server, data):
     assert abs(sum(r['me']['style']) - 1) < 1e-9
 
 
+def test_similar_groups(tmp_path, monkeypatch):
+    # 似ている人の画面のタブ: 使っているセットを、似ている人の計算に効く設定（engine.MODEL_KEYS）の値が同じものどうしでまとめる。
+    # まとまりの並びも中の並びもタブの並び。on は聞いたセットが入っているまとまり
+    from core.estimate import engine
+    s = Settings(str(tmp_path / 'config'))
+    monkeypatch.setattr(serve, 'SETTINGS', s)
+    groups = lambda pid='p1': [(g['ids'], g['on']) for g in serve._similar_groups(pid)]
+    assert groups() == [(['p1'], True)]                                     # セットが1つ
+    b, c = s.add_preset('B', copy_from='p1'), s.add_preset('C', copy_from='p1')
+    assert groups() == [(['p1', b, c], True)]                                # 全部同じ＝1つ（画面はタブを出さない）
+    assert serve._similar_groups('p1')[0]['names'] == ['スタンダード', 'B', 'C']
+    s.update({'min_overlap': 10}, preset=b)                                 # 1つ変えたセットは別のまとまり
+    assert groups() == [(['p1', c], True), ([b], False)]
+    assert groups(b) == [(['p1', c], False), ([b], True)]
+    # 初期値と同じ値を書いたセット（20.0 は 20 と読む）は同じまとまり。リストの条件・推定の設定（EST_KEYS）は似ている人に効かない
+    s.update({'top_similar': 20, 'overlap_shrink': 20.0, 'min_scores': 30}, preset=c)
+    assert {'top_similar', 'overlap_shrink', 'min_scores'} <= set(next(p for p in s._read_raw()['presets'] if p['id'] == c)['values'])
+    s.update({'playlist_size': 5, 'star_min': 4, 'modes': ['OneSaber'], 'similar_prior': 3, 'unplayed_pass_cap': 'p75'}, preset=c)
+    assert groups() == [(['p1', c], True), ([b], False)]
+    s.reorder_presets([b, c, 'p1'])                                         # 並びはタブの並び（まとまりは最初のセットの位置）
+    assert groups() == [([b], False), ([c, 'p1'], True)]
+    s.archive_preset(b, 1)                                                  # アーカイブしたセットは入れない
+    assert groups() == [([c, 'p1'], True)]
+    # MODEL_KEYS にセットごとの項目を足すと、まとめ方もそれに付いてくる（ここで項目を書き写していない）
+    monkeypatch.setattr(engine, 'MODEL_KEYS', engine.MODEL_KEYS + ('similar_prior',))
+    assert groups() == [([c], False), (['p1'], True)]
+
+
+def test_similar_api_groups(server, data):
+    # 応答の groups。違うまとまりのセットは表が変わり、同じまとまりのセットは Engine が同じ model を使う（同じ表）
+    b = serve.SETTINGS.add_preset('B', copy_from='p1')
+    c = serve.SETTINGS.add_preset('C', copy_from='p1')
+    r = call(server, 'similar')
+    assert r['groups'] == [{'ids': ['p1', b, c], 'names': ['スタンダード', 'B', 'C'], 'on': True, 'source': 'bl'}]
+    assert r['marks'] is False   # BeatLeader だけの人のタブには BL/SS の印を出さない
+    serve.SETTINGS.update({'min_overlap': 500}, preset=b)                   # 共通曲が足りず、似ている人がいなくなる
+    r = call(server, 'similar', {'preset': b})
+    assert [(g['ids'], g['on']) for g in r['groups']] == [(['p1', c], False), ([b], True)]
+    assert not any(p['similar'] for p in r['players'])
+    assert any(p['similar'] for p in call(server, 'similar', {'preset': c})['players'])
+    view = serve.SETTINGS.view
+    assert serve.ENGINE.get(view('p1'))[0] is serve.ENGINE.get(view(c))[0] is not serve.ENGINE.get(view(b))[0]
+
+
 def test_similar_compare(server, data):
     pid = next(p['id'] for p in call(server, 'similar')['players'] if p['similar'])
     r = call(server, 'similar/compare', {'id': pid})
@@ -955,7 +1028,7 @@ def test_difficulty_set_default_two_sets(server, data):
     out = call(server, 'export/all')['results']
     assert [x['ok'] for x in out] == [True, True, True]
     pl = data / 'FakeBeatSaber' / 'Playlists'
-    assert read_json(pl / 'blnext-steady.bplist')['playlistTitle'] == '次回 着実'
+    assert read_json(pl / 'blnext-steady.bplist')['playlistTitle'] == '[BL] 次回 着実'
     assert len(read_json(pl / 'blnext-challenge.bplist')['songs']) == 7
 
 

@@ -8,10 +8,12 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT / 'tools'))
 from cdp import App, SCREENS, WIDTHS   # noqa: E402
+from fakereplays import fake_replays   # noqa: E402,F401（画面のテストが使う）
 
 OUT = ROOT / 'test-out'
 CHANGED_KEYS = ['playlist_size', 'played_ratio', 'neighbor_display', 'lang', 'modes', 'active_preset', 'ui_scale', 'star_min', 'star_max', 'stats_notice',
-                'fetch_song_details', 'playerdata_path', 'auto_refresh_hours']
+                'fetch_song_details', 'playerdata_path', 'auto_refresh_hours', 'ss_player_id', 'source', 'home_source', 'ss_target_country_rank',
+                'home_improved_width']
 
 
 def many_passed(serve, monkeypatch, n_by=25, n_passed=9):
@@ -23,6 +25,45 @@ def many_passed(serve, monkeypatch, n_by=25, n_passed=9):
         d['passedBy'] = [{'name': 'とても長いプレイヤーの名前_%02d' % i if i % 5 == 0 else 'Player_%02d' % i, 'countryRank': 101 + i, 'pp': 0}
                          for i in range(n_by)]
         d['passed'] = [{'name': 'Passed_%02d' % i, 'countryRank': 201 + i, 'pp': 0} for i in range(n_passed)]
+        return d
+    monkeypatch.setattr(serve.views, 'home', home)
+
+
+def many_improved(serve, monkeypatch, n=12):
+    """ホームの「自分が伸ばした曲」を n 曲にする（作り物のデータは2曲なので）。足す曲には長い値を混ぜる: プレイリストの印＋
+    初クリア・プレイリストの印＋前 → 今＋増えの精度・長い曲名（日本語・英語）・モード（ワンセイバー）・モディファイア・大きな PP・
+    多いミスと挑戦の回数。並びは views._improved_since と同じ総PP の増えの大きい順（長い値の曲が上に来る増えにしてある）。
+    カバー画像は無し（代わりの絵）"""
+    import time
+    real = serve.views.home
+    lst = [{'preset': 'p1', 'name': 'スタンダード'}]
+
+    def item(i, **kw):
+        now = int(time.time())
+        x = {'leaderboard_id': 'many%d' % i, 'hash': None, 'song': 'Song Many %d' % i, 'mapper': 'Mapper', 'difficulty': 'Expert',
+             'mode': 'Standard', 'stars': 7.59, 'passRating': 5.12, 'accRating': 9.23, 'techRating': 4.34, 'ranked': True,
+             'firstClear': False, 'lists': [], 'acc': 0.9305, 'old_acc': 0.9069, 'pp': 264.05, 'old_pp': 233.74, 'gain': 1.68,
+             'timeset': now - 3600 * i, 'old_timeset': now - 86400 * 102, 'fc': None, 'miss': 2, 'mods': None, 'playCount': 47}
+        x.update(kw)
+        if x['firstClear']:
+            x.update(old_acc=None, old_pp=None, old_timeset=None)
+        return x
+    extra = [
+        item(1, song='とても長い曲の名前のテスト_ABCDEFGHIJKLMNOPQRSTUVWXYZ', difficulty='ExpertPlus', mode='OneSaber', stars=12.34,
+             firstClear=True, lists=lst, acc=0.8272, pp=612.34, gain=12.34, miss=123, playCount=1234),
+        item(2, song='Another Very Long English Song Title For The Width Test', lists=lst, acc=0.9905, old_acc=0.9869, pp=712.34, old_pp=700.12,
+             gain=10.5, fc=True, miss=None, mods='FS,GN,DA', playCount=147),
+        item(3, lists=lst, firstClear=True, acc=0.9266, pp=273.23, gain=4.36, miss=3, playCount=1),
+        item(4, song='短', difficulty='Easy', mode='OneSaber', lists=lst, mods='SS,NF', gain=3.1),
+        item(5, song='OniiChan Test High Tech', difficulty='Normal', acc=0.9405, old_acc=0.9374, pp=273.61, old_pp=267.95, gain=1.92, fc=True, miss=None),
+        item(6, song='ミドル', difficulty='Hard', lists=lst, gain=1.75),
+        item(7, song='Song Seven', difficulty='ExpertPlus', gain=1.7),
+    ] + [item(i, lists=lst if i % 2 else [], mode='OneSaber' if i % 3 == 0 else 'Standard', mods='FS' if i % 4 == 0 else None,
+              gain=round(1.6 - 0.1 * (i - 8), 2)) for i in range(8, 8 + max(0, n))]
+
+    def home(store, settings):
+        d = real(store, settings)
+        d['improved'] = sorted(extra[:max(0, n - len(d['improved']))] + d['improved'], key=lambda x: -round(x['gain'], 9))
         return d
     monkeypatch.setattr(serve.views, 'home', home)
 
@@ -39,10 +80,11 @@ def since_export(serve):
 
 
 class FakeRefresher:
-    """取得のふり。進み具合を聞かれるたびに1つ進む（最初の2回は件数の分からない段階）。total まで行くと終わる"""
+    """取得のふり。進み具合を聞かれるたびに1つ進む（最初の2回は件数の分からない段階）。total まで行くと終わる。
+    ss_total を渡すと ScoreSaber も並べて取るふり（3回目から。ss_total まで。長い方が終わるまで動いている＝progress() の blRunning・ss）"""
 
-    def __init__(self, total=1000, error=None):
-        self.total, self.error = total, error
+    def __init__(self, total=1000, error=None, ss_total=0):
+        self.total, self.error, self.ss_total = total, error, ss_total
         self.started = self.done = 0
         self.running = self.cancelled = False
 
@@ -58,11 +100,13 @@ class FakeRefresher:
     def progress(self):
         if self.running:
             self.done += 1
-            self.running = self.done < self.total
+            self.running = self.done < max(self.total, self.ss_total)
         known = self.done > 2
-        return {'running': self.running, 'phase': 'pool' if known else 'self', 'done': self.done if known else 0,
+        ss = {'phase': 'ssPool', 'done': self.done, 'total': self.ss_total, 'skipped': 0}
+        return {'running': self.running, 'blRunning': self.running and self.done < self.total,
+                'phase': 'pool' if known else 'self', 'done': min(self.done, self.total) if known else 0,
                 'total': self.total if known else 0, 'error': None if self.running or self.cancelled else self.error,
-                'warnings': [], 'cancelled': self.cancelled}
+                'warnings': [], 'cancelled': self.cancelled, 'ss': ss if self.running and known and self.done < self.ss_total else None}
 
 
 def fake_players(serve, monkeypatch, pid, name='テスト太郎', public=None):
@@ -95,8 +139,9 @@ class FakeUpdater:
             from core.app_update import UpdateError
             raise UpdateError(self.check_error)
         return {'current': 'v0.1.0', 'latest': 'v0.3.0' if self.newer else 'v0.1.0', 'newer': self.newer, 'size': 12 * 1048576, 'auto': self.auto,
-                'notes': [{'version': 'v0.3.0', 'ja': ['新しい機能', '外から来た文字 <img src=x onerror="window.__xss=1">', 'とても長い見出し' * 12], 'en': []},
-                          {'version': 'v0.2.0', 'ja': ['その前の機能'], 'en': []}] if self.newer else []}
+                'notes': [{'version': 'v0.3.0', 'ja': ['新しい機能', '外から来た文字 <img src=x onerror="window.__xss=1">', 'とても長い見出し' * 12],
+                           'en': ['New feature', 'Text from outside <img src=x onerror="window.__xss=1">', 'A very long heading ' * 12]},
+                          {'version': 'v0.2.0', 'ja': ['その前の機能'], 'en': []}] if self.newer else []}   # en が空の版は英語の画面でも ja
 
     def start_download(self):
         self.started += 1
@@ -128,6 +173,7 @@ def app():
     a = App(width=1280, height=900, js_coverage=os.environ.get('BLN_JS_COVERAGE') == '1')
     a.start()
     a.self_id = a.serve.SETTINGS.get('player_id')
+    a.ss_id = a.info['ss_id']   # 作り物の ScoreSaber の自分（設定には入っていない。ScoreSaber のセットを見るテストが入れる）
     # 作り物のデータを作った直後の設定ファイル。ui がテストごとにこれへ戻す（CHANGED_KEYS の外の項目・p1 の難しさやクールダウンを
     # 画面で変えたままのテストがあっても、次のテストに残さない。2026-11-09 に分けて流すようにした時、前のテストの戻し忘れに
     # 頼っていたテストが組によって落ちた）
@@ -159,6 +205,8 @@ def ui(app):
     s.STORE.set_meta('setup_pending', None)
     s.STORE.set_meta('setup_sets', None)
     s.STORE.set_meta('stats_public', None)
+    s.STORE.set_meta('ss_offer', 'later')          # 作り物のデータと同じ（「ScoreSaber も使いますか？」は答えた）
+    s.STORE.set_meta('ss_setup_pending', None)     # ScoreSaber の準備の途中でない
     s.SETTINGS.rename_preset('p1', 'スタンダード')
     s.SETTINGS.set_cover('p1', None, 'png')
     with open(s.SETTINGS.path, 'w', encoding='utf-8') as f:   # 上で戻しきれない項目も、始めた時の設定ファイルのとおりに
@@ -169,8 +217,19 @@ def ui(app):
         s.STORE.conn.execute('DELETE FROM exports WHERE rowid>?', (app.base_rows['export'],))
         for t in ('recommendation_items', 'reviews', 'recommendation_runs'):
             s.STORE.conn.execute('DELETE FROM %s WHERE run_id>?' % t, (app.base_rows['run'],))
+    sst = s._ss_if_any()   # ScoreSaber の DB（作り物のデータが作ってある）のセットごとの物も消す（作った時は何も無い）
+    if sst is not None:
+        with sst.tx():
+            for t in ('user_marks', 'rec_lists', 'exports', 'recommendation_items', 'reviews', 'recommendation_runs'):
+                sst.conn.execute('DELETE FROM %s' % t)
     s.SESSION.clear()
     s._api_recommend_rebuild({'preset': 'p1'})   # 今のデータのリストを保存（無いと前回の出力の曲で作る＝serve._seed_list）
+    for path in getattr(app, 'cleanup', []):   # テストが置いたファイル（言語パックなど。test_screens.py の lang_pack）
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    app.cleanup = []
     app.resize(1280, 900)
     app._events.clear()
     yield app

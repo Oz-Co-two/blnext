@@ -1,14 +1,23 @@
-# 画面に出す内容を DB から組み立てる（画面の都合の集計。計算＝推定は core/estimate）
-from . import review
+# 画面に出す内容を DB から組み立てる（画面の都合の集計。計算＝推定は core/estimate）。
+# ホームは BeatLeader の DB でも ScoreSaber の DB（data/blnext-ss.db）でも同じ関数で作る（store.source で、自分のプレイヤー・目標の順位の設定・
+# 「前回のプレイリストの結果」に出すセットを選ぶ。ScoreSaber 対応の段階 3。docs/spec.md の「ScoreSaber 対応」）
+import time
+
+from . import review, sources
 from .estimate.ppcalc import total_pp
 
 
-# 「前回からの変化」で、変化の無い取得が続いた時にさかのぼる回数の上限
+# 「前回からの変化」で、曲を伸ばしていない取得が続いた時にさかのぼる回数の上限
 CHANGE_LOOKBACK = 30
+# 取り先ごとの目標の国内順位の設定（ホームの「目標まで」）
+TARGET_KEYS = {sources.BL: 'target_country_rank', sources.SS: 'ss_target_country_rank'}
+# ScoreSaber の「先週から」: 順位の推移（self_history）の何日前から何日前までで一番新しい日の値を使うか（BeatLeader は API の先週の値）
+LAST_WEEK_DAYS = (7, 10)
 
 
 def _improved_since(store, t, player_id):
-    """取得の回 t より後に記録した自己ベスト（新しい順）と、それで増えた総PP（重み付きの合計）。返り値は (曲の並び, 全部を一度に入れた総PP の差)。
+    """取得の回 t より後に記録した自己ベスト（総PP の増え gain の大きい順。同じなら新しい順）と、それで増えた総PP（重み付きの合計）。
+    返り値は (曲の並び, 全部を一度に入れた総PP の差)。
     曲は、伸ばした曲（前の自己ベスト old_* がある）と初クリア（firstClear。前の自己ベストが無い）。初クリアは 2026-11-29 の利用者の要望
     「伸びた曲全部を表示してほしい」で足した（それまでは出さず、リストの外で初めてクリアした曲がホームのどこにも出なかった）。
     前の自己ベストは、t までに記録した物か、t より前のプレイの物（t の後に初めて記録した昔のプレイ）。NF のスコアも自己ベストに数える
@@ -51,6 +60,9 @@ def _improved_since(store, t, player_id):
     for x in out:
         lid = x['leaderboard_id']
         x['gain'] = review.gain(base, {lid: after[lid]}) if lid in after else 0.0
+    # 並びは総PP の増えの大きい順（2026-12-08 の利用者の要望「増えた有効 PP 順に」）。同じ値なら新しい順のまま（安定な並べ替え。
+    # 小数の誤差で同じ値の順が入れ替わらないよう丸めて比べる）。ホームの画面はこの順のまま出す
+    out.sort(key=lambda x: -round(x['gain'], 9))
     return out, review.gain(base, after)
 
 
@@ -114,21 +126,23 @@ def _compare(store, me, players, t):
 
 
 def _changes(store, me, ranking_at, run_at):
-    """「前回からの変化」。比べる回は、変化（伸ばした曲・抜いた／抜かれた・自分の順位や PP）が見つかる所まで前の取得へさかのぼる。
-    続けて取得しても、変化の無い回で前の変化が消えないように。どこまでさかのぼっても変化が無ければ直前の回と比べる"""
+    """「前回からの変化」。比べる回は、自分が伸ばした曲が見つかる所（最後に曲を伸ばす前の取得）まで前の取得へさかのぼる。抜いた・抜かれた人も
+    同じ回から数える。遊んでいない日の取得で、伸ばした曲の一覧が空にならないように（順位の変化でさかのぼるのをやめると、上の人が
+    ランキングからいなくなった・抜かれただけの取得で、前に伸ばした曲が消える。2026-12-15 に利用者の報告で直した）。
+    さかのぼれる回に伸ばした曲が無ければ、ほかの変化（抜いた／抜かれた・自分の順位や PP）のある一番新しい回、それも無ければ直前の回と比べる"""
     runs = [r['run_at'] for r in store.q('SELECT DISTINCT run_at FROM player_snapshots WHERE player_id=? AND run_at < ? '
                                          'ORDER BY run_at DESC LIMIT ?', (me['player_id'], run_at, CHANGE_LOOKBACK))] if run_at else []
     if not runs:
         return {'prev': {}, 'prevAt': None, 'myPrev': None, 'improved': [], 'improvedGain': 0.0, 'passed': [], 'passedBy': []}
     players = store.q('SELECT player_id, name, pp, country_rank FROM players WHERE country=? AND seen_at=?', (me['country'], ranking_at))
-    first = None
+    first = moved = None
     for t in runs:
         c = _compare(store, me, players, t)
-        if c['changed']:
+        if c['improved']:
             return c
-        if first is None:
-            first = c
-    return first
+        first = first or c
+        moved = moved or (c if c['changed'] else None)
+    return moved or first
 
 
 def _at_export(store, me):
@@ -145,20 +159,40 @@ def _at_export(store, me):
     return {'exportAt': e['t'], 'at': r['t']}, snap
 
 
-def _review(store, settings, player_id):
-    """前回のプレイリストの結果（review.last）。セットの並び（設定の presets の順＝おすすめの画面のタブの順）に並べ、セットの名前を
-    付ける（消したセットの分は出さない）"""
-    ps = settings.presets(brief=True)
+def _review(store, settings, player_id, source):
+    """前回のプレイリストの結果（review.last）。セットの並び（設定の presets の順＝おすすめの画面のタブの順）に並べ、セットの名前と
+    取り先（source。タブの印）を付ける。出すのは今その取り先のセット（ScoreSaber の表示は ScoreSaber のセットの出力だけ。取り先を
+    切り替えたセットの、前の取り先の DB に残った出力は出さない）。消したセット・アーカイブしたセットの分は出さない"""
+    ps = [p for p in settings.presets(brief=True) if p.get('source', sources.BL) == source]
     rv = review.last(store, player_id, [p['id'] for p in ps])
     if not rv:
         return None
     names = {p['id']: p['name'] for p in ps}
-    return {**rv, 'runs': [{**r, 'presetName': names[r['preset']]} for r in rv['runs']]}
+    return {**rv, 'runs': [{**r, 'presetName': names[r['preset']], 'source': source} for r in rv['runs']]}
+
+
+def _day(ts):
+    return time.strftime('%Y-%m-%d', time.gmtime(ts))   # ss_refresh の self_history の日（UTC）と同じ
+
+
+def _last_week(store, me, source, now=None):
+    """タイルの「先週から」の元 (PP, 世界順位, 国内順位)。BeatLeader は API の先週の値。ScoreSaber は API に無いので、順位の推移
+    （self_history。ScoreSaber の history＝PP・世界順位）の 7〜10日前で一番新しい日の値（国内順位は、その日にこのアプリで取得した時だけ）。
+    無ければ None（画面は「—」）"""
+    if source != sources.SS:
+        return me['last_week_pp'], me['last_week_rank'], me['last_week_country_rank']
+    now = now or time.time()
+    r = store.q1('SELECT pp, rank, country_rank FROM self_history WHERE date BETWEEN ? AND ? ORDER BY date DESC LIMIT 1',
+                 (_day(now - LAST_WEEK_DAYS[1] * 86400), _day(now - LAST_WEEK_DAYS[0] * 86400)))
+    return (r['pp'], r['rank'], r['country_rank']) if r else (None, None, None)
 
 
 def home(store, settings):
+    """ホームの内容。store の取り先（BeatLeader / ScoreSaber）の自分（player_id / ss_player_id）・目標の順位（TARGET_KEYS）で作る。
+    ScoreSaber に無い物（acc/pass/tech 別の PP・挑戦の回数・譜面の pass/acc/tech）は空のまま返る（画面は空の所を出さない）"""
     s = settings.values()
-    me = store.q1('SELECT * FROM players WHERE player_id=? AND is_self=1', (s['player_id'],))
+    source = getattr(store, 'source', sources.BL)
+    me = store.q1('SELECT * FROM players WHERE player_id=? AND is_self=1', (sources.player_of(s, source),))
     if not me or me['pp'] is None:
         return {'hasData': False}
     country = me['country']
@@ -171,7 +205,7 @@ def home(store, settings):
     mine = then.get(me['player_id']) or {}
 
     # 目標順位の人と、そこまでの差（その人を超えるのに要る PP）
-    target = s['target_country_rank']
+    target = s[TARGET_KEYS.get(source, 'target_country_rank')]
     trow = store.q1('SELECT name, pp, country_rank FROM players WHERE country=? AND country_rank=? AND seen_at=?',
                     (country, target, ranking_at))
     target_out = {'rank': target}
@@ -225,13 +259,13 @@ def home(store, settings):
     pps = [r['pp'] for r in store.q('SELECT s.pp FROM scores s JOIN leaderboards l ON l.leaderboard_id=s.leaderboard_id '
                                     'WHERE s.player_id=? AND l.status=3', (me['player_id'],))]
     calc = total_pp(pps) if pps else None
+    lw_pp, lw_rank, lw_country = _last_week(store, me, source)
 
     return {
         'hasData': True,
         'me': {'name': me['name'], 'pp': me['pp'], 'rank': me['rank'], 'countryRank': rank, 'country': country,
                'accPp': me['acc_pp'], 'passPp': me['pass_pp'], 'techPp': me['tech_pp'],
-               'lastWeekPp': me['last_week_pp'], 'lastWeekRank': me['last_week_rank'],
-               'lastWeekCountryRank': me['last_week_country_rank'], 'prevCountryRank': chg['myPrev'],
+               'lastWeekPp': lw_pp, 'lastWeekRank': lw_rank, 'lastWeekCountryRank': lw_country, 'prevCountryRank': chg['myPrev'],
                # 前回の出力の時点（_at_export）の自分の PP・世界順位・国内順位（タイルの「前回の出力から」）
                'exportPp': mine.get('pp'), 'exportRank': mine.get('rank'), 'exportCountryRank': mine.get('country_rank')},
         'target': target_out, 'neighbors': near, 'poolPp': pool_pp,
@@ -239,5 +273,5 @@ def home(store, settings):
         'dataAt': run_at, 'prevAt': chg['prevAt'], 'sinceExport': since,
         'ppCheck': {'api': me['pp'], 'calc': calc, 'ok': calc is None or abs(calc - me['pp']) < 0.5},
         'history': store.q('SELECT date, pp, country_rank AS countryRank FROM self_history ORDER BY date DESC LIMIT 60'),
-        'review': _review(store, settings, me['player_id']),
+        'review': _review(store, settings, me['player_id'], source),
     }

@@ -6,10 +6,14 @@
 - 版は web/js/version.js の APP_VERSION。ビルド結果（dist/blnext）の版・CHANGELOG.md の先頭の版と一致しないと止まる。
 - zip に入れるのは、更新で差し替える物（core/app_update.py の REPLACE_ITEMS）だけ。ビルド結果に揃っていないと止まる
   （dist/blnext の exe を起動してできた config/ data/ などの個人のデータを入れないように、フォルダごとは入れない）。
-- update.json の更新内容は CHANGELOG.md の「## v〇.〇.〇」ごとの、行頭の太字（- **〜**）。
+- update.json の更新内容は CHANGELOG.md（ja）と CHANGELOG.en.md（en）の「## v〇.〇.〇」ごとの、行頭の太字（- **〜**）。
+  アプリは日本語の画面で ja、ほかの言語で en を出す（web/js/update.js の notesOf）。日英で版の並びが違う・ある版の太字の数が違う（英語が抜けている）と
+  止まる（NLM の CHANGELOG.en.md と同じ決まり。2026-12-13 の多言語の段 2 から。update.json の形式は前から ja・en を持つ＝FORMAT は変えない）。
 - できた zip をアプリと同じ検査（形式・展開・版の確認）に通してから終わる。
 - 最初に、公開の直前だけ流す特別なテスト（tools/run_tests.py release＝tests/release。アプリの中の更新の失敗の分岐）を流し、
   落ちたら zip を作らずに止まる（公開しないで直す。2026-11-09 に利用者と決めた）。単体テストから main() を呼ぶ時は流さない。
+- 続けて、公開版の検査（tools/make_public.py --check＝コミット済みの master から notes/ などを外した中身に、PC の中の場所・
+  利用者の言葉・家の中の IP・鍵らしい物などが無いか）を流し、止める当たりがあれば zip を作らずに止まる。単体テストから main() を呼ぶ時は流さない。
 - 公開はこの後に手で行う（最後に出すコマンド。GitHub への公開は利用者の指示を得てから）。update.json を添付し忘れると、
   旧版のアプリは「最新リリースに update.json が無い」ので更新を知らせられない。
 """
@@ -30,6 +34,7 @@ from core import app_update  # noqa: E402
 DIST = ROOT / 'dist' / 'blnext'
 OUT = ROOT / 'dist' / 'release'
 CHANGELOG = ROOT / 'CHANGELOG.md'
+CHANGELOG_EN = ROOT / 'CHANGELOG.en.md'   # 英語の更新履歴（同じ版・同じ数の太字。英語の画面の更新の知らせに出る）
 
 
 def fail(msg):
@@ -49,6 +54,8 @@ def headline(line):
 def parse_changelog(path):
     """[(版, [見出し…]), …]（書かれた順＝新しい順）"""
     out = []
+    if not path.is_file():
+        fail(f'{path.name} がありません')
     for line in path.read_text(encoding='utf-8').splitlines():
         m = re.fullmatch(r'## (v\d+\.\d+\.\d+)\s*', line)
         if m:
@@ -61,13 +68,20 @@ def parse_changelog(path):
 
 
 def build_notes(ver):
-    log = parse_changelog(CHANGELOG)
+    log, log_en = parse_changelog(CHANGELOG), parse_changelog(CHANGELOG_EN)
     if log[0][0] != ver:
         fail(f'CHANGELOG の先頭の版（{log[0][0]}）が APP_VERSION（{ver}）と違います')
-    for v, heads in log:
+    if [v for v, _ in log] != [v for v, _ in log_en]:
+        fail(f'{CHANGELOG.name} と {CHANGELOG_EN.name} の版の並びが違います（版を上げたら両方に見出しを足す）\n'
+             f'  ja: {[v for v, _ in log]}\n  en: {[v for v, _ in log_en]}')
+    notes = []
+    for (v, heads), (_, heads_en) in zip(log, log_en):
         if not heads:
             fail(f'{v}: 太字の見出し（- **〜**）がありません')
-    return [{'version': v, 'ja': heads, 'en': []} for v, heads in log]   # 英語の訳を足す時は en も埋める
+        if len(heads) != len(heads_en):
+            fail(f'{v}: 太字の見出しの数が日英で違います（ja {len(heads)} / en {len(heads_en)}。英語は {CHANGELOG_EN.name} に同じ数を書く）')
+        notes.append({'version': v, 'ja': heads, 'en': heads_en})
+    return notes
 
 
 def make_zip(ver):
@@ -130,6 +144,16 @@ def release_tests():
         fail('公開の前のテストが通りません。公開しないで直してください（詳細は test-out/last.txt）')
 
 
+def public_check():
+    """公開版の中身（コミット済みの master から notes/ などを外した物）の検査。止める当たりがあれば止まる"""
+    import subprocess
+    print('公開版の検査（tools/make_public.py --check）を流しています…', flush=True)
+    r = subprocess.run([sys.executable, '-X', 'utf8', str(ROOT / 'tools' / 'make_public.py'), '--check'], cwd=ROOT)
+    if r.returncode != 0:
+        fail('公開版の検査で止める当たりがありました。zip を作らずに止めます（直し方は上の文。作業中のファイルは tools/make_public.py --worktree）')
+
+
 if __name__ == '__main__':
     release_tests()
+    public_check()
     main()

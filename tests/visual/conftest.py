@@ -18,7 +18,8 @@ from cdp import App   # noqa: E402
 import vislib         # noqa: E402
 
 FIXED_NOW = 1760000000   # 計算に使う「いまの時刻」（2025-10-09）
-RESET_KEYS = ['playlist_size', 'played_ratio', 'neighbor_display', 'lang', 'modes', 'active_preset', 'ui_scale', 'stats_notice']
+RESET_KEYS = ['playlist_size', 'played_ratio', 'neighbor_display', 'lang', 'modes', 'active_preset', 'ui_scale', 'stats_notice', 'ss_player_id', 'source',
+              'home_source', 'ss_target_country_rank', 'home_improved_width']
 SHARD = os.environ.get('BLN_SHARD')    # 分けて流す時の「i/n」（tools/run_tests.py）
 SHARD_NO = SHARD.split('/')[0] if SHARD else None
 
@@ -53,10 +54,11 @@ def app():
     shutil.rmtree(data, ignore_errors=True)
     data.mkdir(parents=True)
     freeze_clock()   # 作り物のデータを作る途中の推定（前回の出力に記録する推定精度。ホームに出る）も同じ時刻で
-    fixture_data.build(str(data))
+    info = fixture_data.build(str(data))
     a = App(width=1280, height=900, data_dir=data)
     a.start()
     a.self_id = a.serve.SETTINGS.get('player_id')
+    a.ss_id = info['ss_id']   # 作り物の ScoreSaber の自分（設定には入っていない。ScoreSaber のセットを撮る時に入れる）
     a.path_alias = (str(data), str(canon)) if data != canon else None   # 撮る前に画面の場所の文字を置き換える（test_visual.settle）
     freeze_clock()
     st = a.serve.STORE
@@ -82,8 +84,13 @@ def reset(a):
     st.set_meta('setup_pending', None)
     st.set_meta('setup_sets', None)
     st.set_meta('stats_public', None)
+    st.set_meta('ss_offer', 'later')          # 作り物のデータと同じ（「ScoreSaber も使いますか？」は答えた）
+    st.set_meta('ss_setup_pending', None)
     s.rename_preset('p1', 'スタンダード')
     s.set_cover('p1', None, 'png')
+    d = a.serve.LANGS.user_dir   # 置いた言語パック・書き出したひな形（screens.py の lang_pack）
+    for n in (os.listdir(d) if os.path.isdir(d) else []):
+        os.remove(os.path.join(d, n))
     raw = s._read_raw()
     if raw.pop('preset_seq', None) is not None:   # 次に足すセットを p2 からに（設定画面に「blnext-p2.bplist」などと写る）
         s._write(raw, _presets_of(raw))
@@ -93,6 +100,11 @@ def reset(a):
         st.conn.execute('DELETE FROM exports WHERE rowid>?', (a.base_rows['export'],))
         for t in ('recommendation_items', 'reviews', 'recommendation_runs'):
             st.conn.execute('DELETE FROM %s WHERE run_id>?' % t, (a.base_rows['run'],))
+    sst = a.serve._ss_if_any()   # ScoreSaber の DB のセットごとの物（作った時は何も無い）
+    if sst is not None:
+        with sst.tx():
+            for t in ('user_marks', 'rec_lists', 'exports', 'recommendation_items', 'reviews', 'recommendation_runs'):
+                sst.conn.execute('DELETE FROM %s' % t)
     a.serve.SESSION.clear()
     a.serve._api_recommend_rebuild({'preset': 'p1'})   # 今のデータのリストを保存（無いと前回の出力の曲で作る＝serve._seed_list）
 

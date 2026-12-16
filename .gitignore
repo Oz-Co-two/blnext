@@ -28,5 +28,10 @@ dist/
 .coverage
 .coverage.*
 
-# Claude Code のローカル設定・作業メモ（個人環境の情報を含むため公開しない）
-.claude/
+# Claude Code のローカル設定・作業メモ（個人環境の情報を含むため公開しない）。rules/ だけは管理する
+# （該当のファイルに触った時に「どの開発メモ docs/開発メモ/ を読むか」を出す案内。中身は案内だけ）
+.claude/*
+!.claude/rules/
+
+# 公開の検査で探す利用者の言葉の一覧（実在の名前などを書く手元だけの物。管理に入れると tools/make_public.py が止まる）
+/tools/public_words.local.txt

@@ -3,7 +3,7 @@
 // それより新しい版が出るまで起動時には出さない（設定の「更新を確認」からはいつでも更新できる）。
 // 更新内容は外から来る文字なので、h() の文字（textContent）で入れる
 import { api, native } from './api.js';
-import { t, tf } from './i18n.js';
+import { t, tf, langCode } from './i18n.js';
 import { h } from './util.js';
 import { toast } from './main.js';
 
@@ -22,6 +22,8 @@ const ERR = {
 };
 const errText = r => t('upd.err.' + r.error, ERR[r.error] || r.error) + (r.detail ? ` (${r.detail})` : '');
 const mb = n => (n / 1048576).toFixed(1);
+// 更新内容（update.json の ja・en）。日本語の画面は ja、ほかの言語は en（無ければ ja）
+const notesOf = n => (langCode !== 'ja' && n.en && n.en.length ? n.en : n.ja) || [];
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 let back = null;
@@ -65,7 +67,7 @@ function prompt(r){
   dialog(tf('upd.newTitle', '新しい版 {v} があります', {v: r.latest}),
     h('p', {class: 'mute small'}, tf('upd.current', '今の版: {v}', {v: r.current})),
     h('div', {class: 'updNotes'}, notes.length ? notes.map(n => [h('h3', {}, n.version),
-      h('ul', {}, (n.ja || []).map(s => h('li', {}, s)))]).flat() : h('p', {}, t('upd.noNotes', '更新内容の情報がありません。'))),
+      h('ul', {}, notesOf(n).map(s => h('li', {}, s)))]).flat() : h('p', {}, t('upd.noNotes', '更新内容の情報がありません。'))),
     r.auto === 'ok'
       ? h('p', {class: 'small'}, tf('upd.hint', '「更新する」を押すと、ダウンロード（{mb}MB）してからアプリを再起動して更新します。設定とデータはそのまま残ります。', {mb: mb(r.size)}))
       : h('p', {class: 'small'}, why, t('upd.manualHint', 'リリースページから zip をダウンロードして更新してください。')),

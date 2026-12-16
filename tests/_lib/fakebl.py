@@ -55,12 +55,19 @@ def _pb_bytes(fn, b):
 
 
 def song_details_gz(songs, scrape, version=3):
-    """全曲データ（songDetails2_v3.gz の形）を作る。songs は (ハッシュ, rankedStates, [(characteristic, difficulty, ★×100)]) の並び"""
-    body = _pb_int(1, version) + _pb_int(2, scrape) + _pb_bytes(3, b''.join(bytes.fromhex(h) for h, _, _ in songs))
-    for i, (_h, states, diffs) in enumerate(songs):
+    """全曲データ（songDetails2_v3.gz の形）を作る。songs は (ハッシュ, rankedStates, [(characteristic, difficulty, ★×100)]) の並び。
+    難易度に4つ目の {項目の番号: 値} を付けると、その項目も入れる（ScoreSaber の★＝4・NJS×100＝6・爆弾＝7・ノーツ＝8・壁＝9）。
+    曲に4つ目の {項目の番号: 値} を付けると、曲の項目も入れる（アップロード日＝4・曲の長さ＝6）"""
+    body = _pb_int(1, version) + _pb_int(2, scrape) + _pb_bytes(3, b''.join(bytes.fromhex(x[0]) for x in songs))
+    for i, song in enumerate(songs):
+        _h, states, diffs = song[:3]
         s = _pb_int(5, i + 1)
-        for ch, df, stars in diffs:
-            s += _pb_bytes(11, _pb_int(1, ch) + _pb_int(2, df) + _pb_int(5, stars))
+        for k, v in (song[3] if len(song) > 3 else {}).items():
+            s += _pb_int(k, v)
+        for d in diffs:
+            ch, df, stars = d[:3]
+            extra = b''.join(_pb_int(k, v) for k, v in (d[3] if len(d) > 3 else {}).items())
+            s += _pb_bytes(11, _pb_int(1, ch) + _pb_int(2, df) + (_pb_int(5, stars) if stars else b'') + extra)
         body += _pb_bytes(4, s + _pb_int(13, states))
     return gzip.compress(body)
 
@@ -100,6 +107,7 @@ class FakeBL:
         self.tags = {}        # leaderboard_id → BeatSaver のタグ（無ければ偶数・奇数で2通り）
         self.jds = {}         # leaderboard_id → リプレイの JD（無ければ jd_of の値）
         self.pp_scale = 1.0   # 返す PP の倍率（1 以外＝アプリの式と合わない BeatLeader のふり）
+        self.unranked = {}    # BeatLeader ではランクでない曲の自分のスコア {hash（小文字）: スコアの ID}（取得には出ず、1曲を引く口にだけ出る）
 
     def rank_of(self, pid):
         return next(i for i, p in enumerate(self.players, 1) if p['id'] == pid)
@@ -166,6 +174,13 @@ class FakeBL:
             head = bsor.make_header(self.jd_of(lb), song=self.names.get(lb, 'Song ' + lb), hash=_hash(lb).upper(),
                                     playerID=self.self_id)
             return Resp(head, status=206 if req.get_header('Range') else 200)
+        if path.startswith('/score/'):   # 1曲の自分のスコア（/score/{プレイヤー}/{hash}/{難易度}/{モード}）。無ければ 404
+            pid, h, diff, mode = path.split('/')[2:]
+            mine = {**{_hash(lb): _score_id(lb) for lb in self.my_scores}, **self.unranked} if pid == self.self_id else {}
+            if (diff, mode) != ('ExpertPlus', 'Standard') or h.lower() not in mine:
+                raise urllib.error.HTTPError(req.full_url, 404, 'nf', {}, io.BytesIO(b''))
+            return Resp({'id': mine[h.lower()], 'replay': 'https://cdn.replays.beatleader.com/%d-%s-ExpertPlus-Standard-%s.bsor' % (
+                mine[h.lower()], pid, h.upper())})
         if path.startswith('/player/') and path.count('/') == 2:
             pid = path.split('/')[2]
             p = next((x for x in self.players if x['id'] == pid), None)

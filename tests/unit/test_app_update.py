@@ -511,9 +511,13 @@ def release(tmp_path, monkeypatch):
     write(d / 'config' / 'settings.json', 'PRIVATE')   # dist の exe を起動してできた個人のデータ
     log = tmp_path / 'CHANGELOG.md'
     log.write_text('# 更新履歴\n\n## v0.3.0\n\n- **新しい機能**（補足）\n- 細かいこと\n- **`コード` と [リンク](http://x) の見出し**\n\n## v0.2.0\n\n- **前の機能**\n', encoding='utf-8')
+    log_en = tmp_path / 'CHANGELOG.en.md'
+    log_en.write_text('# Changelog\n\n## v0.3.0\n\n- **New feature**: more\n- small thing\n- **Headline with `code` and [a link](http://x)**\n\n'
+                      '## v0.2.0\n\n- **Earlier feature**\n', encoding='utf-8')
     monkeypatch.setattr(make_release, 'DIST', d)
     monkeypatch.setattr(make_release, 'OUT', tmp_path / 'dist' / 'release')
     monkeypatch.setattr(make_release, 'CHANGELOG', log)
+    monkeypatch.setattr(make_release, 'CHANGELOG_EN', log_en)
     monkeypatch.setattr(make_release, 'ROOT', tmp_path)
     monkeypatch.setattr(au, 'read_app_version', lambda root: 'v0.3.0')
     return tmp_path
@@ -525,8 +529,8 @@ def test_make_release(release, monkeypatch):
     m = json.loads((out / 'update.json').read_text(encoding='utf-8'))
     data = (out / 'blnext-v0.3.0.zip').read_bytes()
     assert m['zip'] == {'name': 'blnext-v0.3.0.zip', 'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data)}
-    assert m['notes'] == [{'version': 'v0.3.0', 'ja': ['新しい機能', 'コード と リンク の見出し'], 'en': []},
-                          {'version': 'v0.2.0', 'ja': ['前の機能'], 'en': []}]
+    assert m['notes'] == [{'version': 'v0.3.0', 'ja': ['新しい機能', 'コード と リンク の見出し'], 'en': ['New feature', 'Headline with code and a link']},
+                          {'version': 'v0.2.0', 'ja': ['前の機能'], 'en': ['Earlier feature']}]
     assert not au.check_manifest(json.dumps(m))['manual']
     names = zipfile.ZipFile(io.BytesIO(data)).namelist()
     assert 'blnext/blnext.exe' in names and 'blnext/はじめにお読みください.txt' in names and 'blnext/_internal/lib/x.dll' in names
@@ -559,12 +563,33 @@ def test_make_release_stops_on_empty_top_version(release):
         make_release.main()
 
 
+def test_make_release_stops_on_missing_english(release):
+    # 英語の更新履歴（CHANGELOG.en.md）が無い・版の並びが違う・ある版の太字の数が日英で違う（英語の書き漏れ）なら作らない
+    en = release / 'CHANGELOG.en.md'
+    good = en.read_text(encoding='utf-8')
+    for bad in ('## v0.3.0\n\n- **New feature**\n- **Headline**\n',                                     # v0.2.0 が無い
+                good.replace('- **Earlier feature**\n', '- earlier feature (not bold)\n'),             # v0.2.0 の太字が 0
+                good.replace('- **Headline with', '- Headline with').replace('[a link](http://x)**', '[a link](http://x)')):   # 数が違う
+        en.write_text(bad, encoding='utf-8')
+        with pytest.raises(SystemExit):
+            make_release.main()
+    en.unlink()
+    with pytest.raises(SystemExit):
+        make_release.main()
+
+
 def test_real_changelog_is_valid():
     # 先頭は今の版。公開した後に版を上げてから開発するので、まだ改修の無い間は先頭の版の行が空でよい
-    # （空のまま公開しようとすると make_release が止まる＝上のテスト）。前の版は全部に見出しがある
+    # （空のまま公開しようとすると make_release が止まる＝上のテスト）。前の版は全部に見出しがある。
+    # 英語（CHANGELOG.en.md）は同じ版の並びで、公開した版は太字の数も同じ。開発中の版（先頭）の英語の書き漏れは make_release が止める
+    # （普段のテストは通す＝日本語の 1 行を足すたびに落とさない）
     ver = au.read_app_version(str(ROOT))
     log = make_release.parse_changelog(make_release.CHANGELOG)
+    log_en = make_release.parse_changelog(make_release.CHANGELOG_EN)
     assert log[0][0] == ver
+    assert [v for v, _ in log_en] == [v for v, _ in log]
     assert all(heads for v, heads in log[1:])
-    if log[0][1]:
-        assert make_release.build_notes(ver)[0]['ja'] == log[0][1]
+    assert [len(h) for _, h in log[1:]] == [len(h) for _, h in log_en[1:]]
+    if log[0][1] and len(log[0][1]) == len(log_en[0][1]):
+        top = make_release.build_notes(ver)[0]
+        assert top['ja'] == log[0][1] and top['en'] == log_en[0][1]

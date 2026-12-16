@@ -1,0 +1,20 @@
+{
+  "_説明": "公開の検査（tools/make_public.py）で、形の当たりを理由付きで許す一覧。書き方は tools/make_public.py の頭。消せるのは形の当たり（kind: ip・users・unc・key・drive・email）だけで、PC から読む値・利用者の言葉は消せない。入れてよいのは、中身を読んで公開して困らないと言い切れる物だけ（迷う物は入れない）。path は git のパス（** と * が使える）、text は当たった字に含まれる字（省くと、そのファイルのその種類を全部許す）、why はなぜ公開してよいか。この一覧そのものは形では調べない（値と言葉は調べる）。",
+  "allow": [
+    {"path": "tests/unit/test_make_public.py", "kind": "ip", "text": "10.0.0.5", "why": "公開の検査のテストの作り物の NAS の場所（実在の機械ではない）"},
+    {"path": "tests/unit/test_make_public.py", "kind": "users", "text": "someone", "why": "公開の検査のテストの作り物のユーザー名（実在の人ではない）"},
+    {"path": "tests/unit/test_make_public.py", "kind": "unc", "text": "server", "why": "公開の検査のテストの作り物の UNC の場所（server は例の名前）"},
+    {"path": "tests/unit/test_make_public.py", "kind": "email", "text": "@example.com", "why": "公開の検査のテストの作り物のメール（example.com は例に取っておかれた名前）"},
+    {"path": "core/output/bsfind.py", "kind": "unc", "text": "server", "why": "ネットワーク上の場所には触らない事を書いた注釈の例（server は例の名前）"},
+    {"path": "tests/unit/test_bsfind.py", "kind": "unc", "text": "server", "why": "ネットワーク上の場所を断るかを確かめるテストの作り物の場所（server は例の名前）"},
+    {"path": "core/output/bsfind.py", "kind": "drive", "text": "…", "why": "注釈の中の Steam のライブラリの場所の書き方の例（途中を … で省いた形）"},
+    {"path": "**", "kind": "drive", "text": "\\Program", "why": "Windows の標準のフォルダ（Program Files・Program Files (x86)）の中の Steam・Edge の場所"},
+    {"path": "tests/**", "kind": "drive", "text": "C:", "why": "テストの作り物の場所（C:\\x・C:\\BS\\…・C:\\Games\\…・C:\\Tools\\… 等）と、断るかを確かめる Windows の場所（C:\\Windows 等）。実在の利用者の場所ではない（利用者のフォルダ Users\\<名前> は別の種類で止まる）"},
+    {"path": "tests/unit/test_bsfind.py", "kind": "drive", "text": "SteamLibrary", "why": "Steam のライブラリを探すテストの作り物の場所（G:\\SteamLibrary）"},
+    {"path": "tests/unit/test_bsfind.py", "kind": "drive", "text": "BSManager", "why": "BSManager の置き場を探すテストの作り物の場所（Z:\\BSManager\\…）"},
+    {"path": "tests/unit/test_make_public.py", "kind": "drive", "text": "D:/Games/x", "why": "公開の検査のテストの作り物の場所"},
+    {"path": "tests/unit/test_oneclick.py", "kind": "drive", "text": "D:\\Other", "why": "ワンクリックの受け手のアプリを読むテストの作り物の場所"},
+    {"path": "tests/unit/test_replay.py", "kind": "email", "text": "@evil.example", "why": "URL のユーザー名に見せかけた別のホストを断るかを確かめるテストの値（evil.example は例の名前）"},
+    {"path": "tools/make_public.py", "kind": "email", "text": "@users.noreply.github.com", "why": "公開版のコミットの作者に使う GitHub の noreply のアドレス（公開用に GitHub が配る物）"}
+  ]
+}

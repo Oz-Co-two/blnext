@@ -12,6 +12,8 @@
 import json
 import time
 
+from . import sources
+from .estimate import sspp
 from .estimate.clear import day_key
 from .estimate.ppcalc import WEIGHT_BASE, pp_from_row
 
@@ -31,21 +33,27 @@ def fixer(conn, pid):
     なり、寄与が大きく出た）。今の自己ベストと同じ記録は scores の PP（BeatLeader の値）、それより前の記録は精度から
     ppcalc で求め直す（モディファイア無しとして）。譜面の評価が無い（作り物のデータ）時は記録の PP のまま"""
     cur = {r[0]: (r[1], r[2] or 0.0) for r in conn.execute('SELECT leaderboard_id, timeset, pp FROM scores WHERE player_id=?', (pid,))}
+    src = sources.source_of_conn(conn)
 
     def fix(lid, ts, acc, pp):
         if lid in cur and cur[lid][0] == ts:
             return cur[lid][1]
-        v = acc_pp(conn, lid, acc)
+        v = acc_pp(conn, lid, acc, src)
         return (pp or 0.0) if v is None else v
     return fix
 
 
-def acc_pp(conn, lid, acc):
-    """その譜面でその精度の PP（今の式・モディファイア無し）。譜面の評価が無い・精度が無ければ None"""
+def acc_pp(conn, lid, acc, source=None):
+    """その譜面でその精度の PP（今の式・モディファイア無し）。譜面の評価が無い・精度が無ければ None。
+    ScoreSaber の DB（meta の source が 'ss'）は ScoreSaber の式（★だけで決まる。sspp.py）"""
     if not acc:
         return None
     lb = conn.execute('SELECT * FROM leaderboards WHERE leaderboard_id=?', (lid,)).fetchone()
-    if lb is None or not lb['acc_rating']:
+    if lb is None:
+        return None
+    if (source or sources.source_of_conn(conn)) == sources.SS:
+        return sspp.pp_from_row(acc, lb) if lb['stars'] else None
+    if not lb['acc_rating']:
         return None
     return pp_from_row(acc, lb)['pp']
 

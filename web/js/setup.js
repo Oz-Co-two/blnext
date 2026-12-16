@@ -1,11 +1,13 @@
 // 初回の準備の小さな画面: ① プレイヤーを選ぶ（名前か ID）→ ② データの取得（初回は1分ほど）→ ③ 3つのセット（着実・標準・チャレンジング）の
-// リストができたので、ゲームに入れる。サーバー側は serve.py の setup/start・setup/lists。途中で閉じても、次に開いた時に続きから（status.setup）
+// リストができたので、ゲームに入れる。サーバー側は serve.py の setup/start・setup/lists。途中で閉じても、次に開いた時に続きから（status.setup）。
+// 最後の画面から ScoreSaber の準備（sssetup.js）へ続けられる。できたセットの欄などの部品は sssetup.js も使う（export の物）
 import { api } from './api.js';
 import { t, tf } from './i18n.js';
 import { h, fmt } from './util.js';
 import * as refresh from './refresh.js';
 import { choose as chooseBsDir } from './bsdir.js';
 import * as stats from './stats.js';
+import * as sssetup from './sssetup.js';
 import { show, toast } from './main.js';
 
 const ERRORS = {
@@ -15,9 +17,9 @@ const ERRORS = {
 };
 const errText = code => t('setup.err.' + code, ERRORS[code] || tf('setup.err.other', 'うまくいきませんでした（{code}）', {code}));
 /** ★の範囲の表示（「★自動〜5.7」「★5.1〜6.2」。下限の 0 は自動＝assemble.auto_star_min）。上限が入っていなければ null */
-function starText(s){
+export function starText(s){
   if(!s.starMin && !s.starMax) return null;
-  return '★' + (s.starMin ? fmt(s.starMin, 1) : t('setup.starAuto', '自動')) + '〜' + (s.starMax ? fmt(s.starMax, 1) : '');
+  return '★' + (s.starMin ? fmt(s.starMin, 1) : t('setup.starAuto', '自動')) + t('ui.range', '〜') + (s.starMax ? fmt(s.starMax, 1) : '');
 }
 const AIMS = {   // 段階のねらい（docs/spec.md の「難しさ」）
   steady: 'クリアしやすい曲で、着実に自己ベストを伸ばす',
@@ -118,21 +120,14 @@ function statsStep(name){
 /** resume: null＝もう取り終えている（リストを作る所へ）、''＝取得を始める。name は選んだ人の名前（続きからの時は無い） */
 function fetchStep(resume, name){
   if(resume === null) return listsStep();
-  const label = h('p', {class: 'small'}, t('setup.starting', '始めています…'));
-  const fill = h('div', {class: 'stripFill', style: 'width:15%'});
-  const bar = h('div', {class: 'stripBar setupBar indet'}, fill);
+  const meter = refresh.meter(t('setup.starting', '始めています…'));
   box.replaceChildren(
     h('h2', {}, name ? tf('setup.fetchTitle', '{name} さんのデータを取得しています', {name}) : t('setup.fetchTitleResume', 'データを取得しています')),
     steps(1),
-    label, bar,
+    meter.el,
     h('p', {class: 'mute small'}, t('setup.fetchHint', '自分のスコアと、国内の順位が近い人（最大50人）のスコアを取得するので、1分ほどかかります。途中でアプリを閉じても、取得した分は残り、次に開いた時に続きから取得します。')),
     h('div', {class: 'modalFoot'}, h('button', {class: 'setupCancel', onclick: () => api('refresh/cancel')}, t('ref.cancel', 'やめる'))));
-  refresh.watch(p => {
-    if(!p.running) return;
-    label.textContent = refresh.phaseText(p);
-    bar.classList.toggle('indet', !p.total);
-    fill.style.width = p.total ? Math.round(100 * p.done / p.total) + '%' : '15%';
-  });
+  refresh.watch(p => { if(p.running) meter.update(p); });
   waiting = true;
   refresh.start();
 }
@@ -200,26 +195,40 @@ async function listsStep(){
     h('h2', {}, t('setup.ready', '準備ができました')), steps(2),
     h('p', {}, t('setup.readyHint', '難しさ違いの3つのプレイリストを作りました。ゲームに入れて、遊んでみてください。曲数や難しさは「プレイリスト」の画面の右の条件で変えられます。'),
       sets.some(starText) ? t('setup.starHint', '★の範囲は、あなたの最近の自己ベストの★から決めました。') : null),
-    h('div', {class: 'setupSets'}, sets.map(s => h('div', {class: 'setupSet'},
-      h('div', {}, h('div', {class: 'sn'}, s.name, starText(s) ? h('span', {class: 'ss num'}, starText(s)) : null),
-        AIMS[s.level] ? h('div', {class: 'sd mute'}, t('setup.aim.' + s.level, AIMS[s.level])) : null),
-      h('span', {class: 'num'}, tf('setup.songs', '{n}曲', {n: s.songs})),
-      h('span', {class: 'num mute'}, tf('setup.gain', '見込み +{g}PP', {g: fmt(s.gain ?? 0, 2)}))))),
-    rough ? h('p', {class: 'mute small setupRough'}, rough) : null,
+    setRows(sets),
+    rough ? h('p', {class: 'mute small setupRough'}, rough) : '',   // replaceChildren は null を「null」の文字にするので ''
     h('p', {class: 'mute small'}, t('setup.modHint', 'ゲームの中でプレイリストを読むには Mod の PlaylistManager が要ります。BSManager で入れると、足りない曲もその場でダウンロードします。遊んだ後にこのアプリを開くと、結果をホームで振り返れます。遊び方と画面の見方は、上の「使い方」でいつでも見られます。')),
+    status.ssPlayerId ? '' : ssOffer(),
     msg,
     h('div', {class: 'modalFoot'}, toGuide, toRec, write, click));
 }
 
-async function oneClick(btn, app, msg){
+/** できたセットの欄（名前と★の範囲・段階のねらい・曲数・見込み）。ScoreSaber の準備（sssetup.js）の最後の画面も使う */
+export function setRows(sets){
+  return h('div', {class: 'setupSets'}, sets.map(s => h('div', {class: 'setupSet'},
+    h('div', {}, h('div', {class: 'sn'}, s.name, starText(s) ? h('span', {class: 'ss num'}, starText(s)) : null),
+      AIMS[s.level] ? h('div', {class: 'sd mute'}, t('setup.aim.' + s.level, AIMS[s.level])) : null),
+    h('span', {class: 'num'}, tf('setup.songs', '{n}曲', {n: s.songs})),
+    h('span', {class: 'num mute'}, tf('setup.gain', '見込み +{g}PP', {g: fmt(s.gain ?? 0, 2)})))));
+}
+
+/** 最後の画面の「ScoreSaber も使う」（ScoreSaber の準備へ続ける。使わない人はこのまま閉じればよい＝BeatLeader の流れは止めない） */
+function ssOffer(){
+  return h('div', {class: 'setupSsOffer'},
+    h('span', {class: 'small'}, t('setup.ssOffer', 'ScoreSaber のランキングも上げたい時は、ScoreSaber のデータでも3つのプレイリストを作れます（使わなければ、そのままでかまいません）。')),
+    h('button', {class: 'small setupSs', onclick: () => { close(); sssetup.open(status); }}, t('setup.ssStart', 'ScoreSaber も使う')));
+}
+
+/** 全部のセットをワンクリックで入れる（body の source でその取り先のセットだけ。ScoreSaber の準備） */
+export async function oneClick(btn, app, msg, body = {}){
   btn.disabled = true;
   msg.textContent = tf('rec.ocAllWait', '{app} に1つずつ渡しています…', {app: app === 'other' ? t('rec.theApp', 'アプリ') : app});
-  const r = await api('export/oneclick/all');
+  const r = await api('export/oneclick/all', body);
   btn.disabled = false;
   report(r, msg, t('setup.handed', '渡しました。入れ終わるまで、このアプリは閉じないでください。'));
 }
 
-function report(r, msg, okText){
+export function report(r, msg, okText){
   if(!r.ok){ msg.textContent = errText(r.error); return; }
   const bad = r.results.filter(x => !x.ok);
   msg.textContent = bad.length ? bad.map(x => x.name + ': ' + errText(x.error)).join(' / ') : okText;

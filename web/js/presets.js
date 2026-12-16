@@ -1,9 +1,10 @@
 // セット（設定のパターン。例: スタンダード用・ワンセイバー用）の小道具。おすすめ画面・設定画面・似ている人の画面で共通に使う。
 //  - 今開いているセットはサーバーの設定（active_preset）に覚える＝画面を移っても、次に起動しても同じセットを開く
-//  - 上に並べるタブと、セットを足す小さな画面
+//  - 上に並べるタブと、セットを足す小さな画面（似ている人の画面のタブは、計算の設定が同じセットをまとめた別の物＝similar.js の groupTabs）
 //  - 難しさのスライダー（セットの中の項目をまとめて変える）と、難しさ違いのセットを一度に作る小さな画面
 //  - 組のセット（ほかのセットと同じ曲を入れないセットどうし）で「作り直す」時に、組全部を交互に選び直すかを選ぶ小さな画面
 //  - アーカイブ（使わないセットをしまっておき、後で戻す。serve.py の presets/archive・presets/restore）の小さな画面
+//  - データの取り先（BeatLeader / ScoreSaber。セットごとの設定 source）の印と選ぶ欄（2026-12-09。ScoreSaber 対応の段階 2）
 import { api } from './api.js';
 import { t, tf } from './i18n.js';
 import { h } from './util.js';
@@ -12,7 +13,9 @@ import { toast } from './main.js';
 // diff: 難しさの段階 {levels: [{id, values, setName}], setSize}（core/settings.py の DIFFICULTY。status・settings/get が返す）
 // group: 組のセット（「ほかのセットと同じ曲を入れない」がオンのセットどうし）の id。交互に選ぶ順＝易しい順（serve.py の _group_ids）
 // archived: アーカイブしたセットの数（タブの並びの「アーカイブ」のボタン）
-export const P = {list: [], active: null, diff: {levels: [], setSize: 5}, group: [], archived: 0};
+// ss: ScoreSaber のプレイヤーの ID（空＝ScoreSaber を使わない。タブの印・セットを足す時の取り先の欄）
+// group は開いているセットの取り先の組（ScoreSaber のセットは ScoreSaber のセットどうし。serve.py の _group_ids）
+export const P = {list: [], active: null, diff: {levels: [], setSize: 5}, group: [], archived: 0, ss: ''};
 
 const ERRORS = {
   'bad-name': '名前を1〜30文字で入れてください',
@@ -20,14 +23,48 @@ const ERRORS = {
   'last-preset': '最後のセットは消せません',
   'no-preset': 'そのセットはもうありません',
   'too-many-archived': 'アーカイブは20個までです。要らないセットを消してからアーカイブしてください',
+  'no-ss-player': 'ScoreSaber のプレイヤーがまだありません。設定の「ScoreSaber のプレイヤー」で選んでから使えます',
 };
 export const presetErr = code => t('ps.err.' + code, ERRORS[code] || code);
 
 /** サーバーからセットの並びと開いているセットを読み直す */
 export async function load(){
   const r = await api('status');
-  if(r.ok){ P.list = r.presets || []; P.active = r.activePreset; if(r.difficulty) P.diff = r.difficulty; P.group = r.group || []; P.archived = r.archivedCount || 0; }
+  if(r.ok){
+    P.list = r.presets || []; P.active = r.activePreset; if(r.difficulty) P.diff = r.difficulty; P.group = r.group || []; P.archived = r.archivedCount || 0;
+    P.ss = r.ssPlayerId || '';
+  }
   return P;
+}
+
+// ---- データの取り先（BeatLeader / ScoreSaber） ----
+export const SRC_NAMES = {bl: 'BeatLeader', ss: 'ScoreSaber'};
+/** タブ・アーカイブの一覧に取り先の印を出すか。ScoreSaber を使う時（プレイヤーがある・ScoreSaber のセットがある）だけ
+ *  （BeatLeader だけの人には全部のタブに同じ「BL」が並ぶだけなので出さない） */
+export const showMarks = () => !!P.ss || P.list.some(p => p.source === 'ss');
+/** 取り先の小さな印（「BL」「SS」の文字。色だけで分けない） */
+export function srcMark(src){
+  const ss = src === 'ss';
+  return h('span', {class: 'srcMark ' + (ss ? 'ss' : 'bl'), title: ss ? t('ps.srcSsTip', 'ScoreSaber のデータで作るセット')
+    : t('ps.srcBlTip', 'BeatLeader のデータで作るセット')}, ss ? 'SS' : 'BL');
+}
+/** ScoreSaber のセットでは効かないので、設定画面・条件の欄に出さない項目（BeatLeader にしか無いデータ＝挑戦の記録・pass／tech の評価・
+ *  FC の精度・プレイ回数を使う物。docs/spec.md の「ScoreSaber 対応」の「推定（段階 1）」）。値は消さない（BeatLeader に戻すと効く）。
+ *  クールダウンは BeatLeader の挑戦の記録も合わせて数える（assemble.read_other_plays）ので、初プレイの項目も ScoreSaber で効く */
+export const SS_HIDDEN = new Set(['unplayed_pass_cap', 'min_clear', 'clear_factor',
+  'fc_gap_factor', 'stall_play_count', 'stall_days', 'unplayed_pass_drop', 'unplayed_tech_drop']);
+
+/** セットを足す・難しさ違いのセットを作る小さな画面の「データの取り先」の欄（ScoreSaber のプレイヤーがある時だけ出す。無ければ null）。
+ *  value() は選んだ取り先（欄が無ければ undefined＝写すセットの取り先のまま） */
+function sourceChoice(initial, onChange = null){
+  if(!P.ss) return {el: null, value: () => undefined};
+  const name = 'src' + Math.random().toString(36).slice(2);
+  const opt = (v, label) => h('label', {class: 'chk srcOpt'},
+    h('input', {type: 'radio', name, value: v, checked: v === (initial || 'bl'), onchange: () => onChange && onChange(v)}), srcMark(v), h('span', {}, label));
+  const el = h('div', {class: 'cond srcChoice'}, h('span', {}, t('ps.src', 'データの取り先')),
+    h('div', {class: 'srcOpts', role: 'radiogroup'}, opt('bl', SRC_NAMES.bl), opt('ss', SRC_NAMES.ss)),
+    h('div', {class: 'mute small'}, t('ps.srcNote', '★の目盛りが違うので、写すセットと違う取り先にすると★の範囲をその取り先のデータで入れ直します。')));
+  return {el, value: () => { const x = el.querySelector('input:checked'); return x ? x.value : undefined; }};
 }
 
 /** セットを変える操作の応答（serve.py の _presets_state）で読み直す */
@@ -53,7 +90,7 @@ export function tabs(onPick, extra = null, add = true){
   const bar = h('div', {class: 'presetTabs', role: 'tablist', onkeydown: onKey, ondragover: dragOver, ondrop: drop});
   const extraBox = extra ? h('span', {class: 'presetExtra'}, extra) : null;
   const addBtn = add ? h('button', {class: 'presetTab add', title: t('ps.addTip', 'セットを足す（例: ワンセイバー用・曲数を変えた版）'),
-    onclick: () => addDialog(onPick)}, '＋ ', t('ps.add', 'セットを足す')) : null;
+    onclick: () => addDialog(onPick)}, t('ps.addMark', '＋ '), t('ps.add', 'セットを足す')) : null;
   let drag = null;   // ドラッグで動かしているセットの id
   const many = () => P.list.length > 1;
   const tab = p => h('button', {class: 'presetTab' + (p.id === P.active ? ' on' : ''), role: 'tab', dataset: {preset: p.id},
@@ -65,7 +102,7 @@ export function tabs(onPick, extra = null, add = true){
       if(e.dataTransfer){ e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', p.id); }
     },
     ondragend: dragEnd,
-    onclick: async () => { if(p.id === P.active) return; await open(p.id); onPick(p.id); }}, p.name);
+    onclick: async () => { if(p.id === P.active) return; await open(p.id); onPick(p.id); }}, showMarks() ? srcMark(p.source) : null, p.name);
   // null（「＋」・右端の物が無い時）は replaceChildren に渡すと "null" の文字になるので除く
   const fill = () => bar.replaceChildren(...[h('span', {class: 'presetLbl mute small'}, t('ps.label', 'セット')), ...P.list.map(tab), addBtn,
     add ? archiveTab(onPick) : null, extraBox].filter(Boolean));
@@ -133,6 +170,7 @@ export function addDialog(onCreated){
   const name = h('input', {type: 'text', class: 'wide', maxlength: 30, 'data-i18n-ph': 'ps.namePh', placeholder: '例: ワンセイバー',
     onkeydown: e => { if(e.key === 'Enter') create(); }});
   const copy = h('input', {type: 'checkbox', checked: true});
+  const src = sourceChoice(cur ? cur.source : 'bl');
   const msg = h('p', {class: 'err small'});
   const box = h('div', {class: 'modal narrow', role: 'dialog', 'aria-modal': 'true'},
     h('h2', {}, t('ps.addTitle', 'セットを足す')),
@@ -140,6 +178,7 @@ export function addDialog(onCreated){
       'セットごとに、リストの条件・計算の数値・プレイリスト名・画像を変えて、別のプレイリストを作れます（例: ワンセイバー用・曲数を変えた版）。')),
     h('label', {class: 'cond'}, h('span', {}, t('ps.name', 'セットの名前')), name),
     cur ? h('label', {class: 'chk'}, copy, tf('ps.copyFrom', '「{name}」の設定を写して作る（オフなら初期値から）', {name: cur.name})) : null,
+    src.el,
     msg,
     h('div', {class: 'modalFoot'}, h('button', {onclick: close}, t('ps.cancel', 'やめる')),
       h('button', {class: 'primary', onclick: create}, t('ps.create', '作る'))));
@@ -149,7 +188,7 @@ export function addDialog(onCreated){
   name.focus();
 
   async function create(){
-    const r = await api('presets/add', {name: name.value, copyFrom: cur && copy.checked ? cur.id : null});
+    const r = await api('presets/add', {name: name.value, copyFrom: cur && copy.checked ? cur.id : null, source: src.value()});
     if(!r.ok){ msg.textContent = presetErr(r.error); return; }
     P.list = r.presets; P.active = r.id;
     close();
@@ -166,11 +205,13 @@ const LEVEL_TEXT = {
 };
 const CAP_TEXT = {none: '上限なし', p95: 'クリアしてきた曲の95%点まで', p75: 'クリアしてきた曲の75%点まで'};
 export const levelName = id => t('ps.lv.' + id, (LEVEL_TEXT[id] || [id])[0]);
-const levelWhat = lv => tf('ps.lv.vals', '未プレイ曲の pass: {cap}・挑戦枠: {n} 曲まで', {
-  cap: t('ps.cap.' + lv.values.unplayed_pass_cap, CAP_TEXT[lv.values.unplayed_pass_cap] || lv.values.unplayed_pass_cap),
-  n: lv.values.challenge_max})
-  + (lv.values.min_clear ? tf('ps.lv.minClear', '・クリアの見込み {p}% 以上', {p: lv.values.min_clear}) : '')
-  + tf('ps.lv.capMargin', '・精度の上限: 近い★の自分の一番{m}', {m: lv.values.acc_cap_margin ? '＋' + lv.values.acc_cap_margin + '%' : 'まで'});
+// ss: ScoreSaber のセット（pass の上限・クリアの見込みの下限は効かないので書かない＝SS_HIDDEN）
+const levelWhat = (lv, ss = false) => (ss ? tf('ps.lv.valsSs', '挑戦枠: {n} 曲まで', {n: lv.values.challenge_max})
+  : tf('ps.lv.vals', '未プレイ曲の pass: {cap}・挑戦枠: {n} 曲まで', {
+    cap: t('ps.cap.' + lv.values.unplayed_pass_cap, CAP_TEXT[lv.values.unplayed_pass_cap] || lv.values.unplayed_pass_cap),
+    n: lv.values.challenge_max})
+    + (lv.values.min_clear ? tf('ps.lv.minClear', '・クリアの見込み {p}% 以上', {p: lv.values.min_clear}) : ''))
+  + tf('ps.lv.capMargin', '・精度の上限: 近い★の自分の一番{m}', {m: lv.values.acc_cap_margin ? tf('ps.lv.capPlus', '＋{m}%', {m: lv.values.acc_cap_margin}) : t('ps.lv.capUpTo', 'まで')});
 const levelGood = id => t('ps.lv.' + id + 'Desc', (LEVEL_TEXT[id] || ['', ''])[1]);
 
 /** 今の値が合う段階の id（どれとも合わなければ null＝カスタム。core/settings.py の difficulty_of と同じ決め方） */
@@ -186,6 +227,7 @@ let refocus = false;   // キーで動かした時は、描き直した後のス
  *  今の値がどの段階とも合わない時（個別に変えた時）は、どの点にも印を付けず「カスタム」と出す */
 export function difficultyControl(values, {preset, onSaved, onError, id = null}){
   const levels = P.diff.levels, cur = levelOf(values), idx = levels.findIndex(l => l.id === cur);
+  const ss = !!values && values.source === 'ss';
   let busy = false;
   const pick = async lv => {
     if(busy || lv.id === cur) return;
@@ -203,15 +245,16 @@ export function difficultyControl(values, {preset, onSaved, onError, id = null})
   };
   const stops = levels.map((lv, i) => h('button', {type: 'button', role: 'radio', dataset: {level: lv.id},
     class: 'diffStop s' + i + (i === idx ? ' on' : i < idx ? ' past' : ''), 'aria-checked': i === idx ? 'true' : 'false',
-    title: levelGood(lv.id) + '（' + levelWhat(lv) + '）', onclick: () => pick(lv)},
+    title: tf('ps.lv.tip', '{good}（{what}）', {good: levelGood(lv.id), what: levelWhat(lv, ss)}), onclick: () => pick(lv)},
     h('span', {class: 'diffKnob'}, h('span', {class: 'diffDot'})), h('span', {class: 'diffName'}, levelName(lv.id))));
   const slider = h('div', {class: 'diffSlider' + (idx < 0 ? ' custom' : ''), role: 'radiogroup', id,
     'aria-label': t('ps.diff', '難しさ'), onkeydown},
     h('span', {class: 'diffRail'}, h('span', {class: 'diffFill f' + Math.max(0, idx)})), stops);
   const now = idx < 0
     ? h('div', {class: 'diffNow custom'}, h('b', {}, t('ps.lv.custom', 'カスタム（個別に変えています）')),
-      h('div', {class: 'diffVals'}, t('ps.lv.customHint', '段階を選ぶと、未プレイ曲の pass の上限・挑戦枠・クリアの見込みの下限をまとめて変えます')))
-    : h('div', {class: 'diffNow'}, h('b', {}, levelName(cur)), '：', levelGood(cur), h('div', {class: 'diffVals'}, levelWhat(levels[idx])));
+      h('div', {class: 'diffVals'}, ss ? t('ps.lv.customHintSs', '段階を選ぶと、挑戦枠・精度の上限の余裕をまとめて変えます')
+        : t('ps.lv.customHint', '段階を選ぶと、未プレイ曲の pass の上限・挑戦枠・クリアの見込みの下限をまとめて変えます')))
+    : h('div', {class: 'diffNow'}, h('b', {}, levelName(cur)), t('ps.lv.colon', '：'), levelGood(cur), h('div', {class: 'diffVals'}, levelWhat(levels[idx], ss)));
   const box = h('div', {class: 'diffCtl'}, slider, now);
   if(refocus){
     refocus = false;
@@ -220,10 +263,15 @@ export function difficultyControl(values, {preset, onSaved, onError, id = null})
   return box;
 }
 
-/** 難しさ違いのセットを一度に作るボタン（押すと、作る段階と曲数を選ぶ小さな画面）。どの段階も同じ名前のセットが既にあれば出さない */
+/** 同じ取り先（src）に、その名前のセットがもうあるか（難しさ違いのセット。取り先が違えば同じ名前で作れる＝タブの印で見分ける） */
+const nameTaken = (name, src) => P.list.some(p => p.name === name && (p.source || 'bl') === src);
+
+/** 難しさ違いのセットを一度に作るボタン（押すと、作る段階と曲数を選ぶ小さな画面）。選べる取り先のどれにも、どの段階も同じ名前の
+ *  セットが既にあれば出さない（ScoreSaber のプレイヤーが無ければ、選べるのは今のセットの取り先だけ） */
 export function difficultySetButton(onCreated){
   const names = P.diff.levels.map(l => l.setName);
-  if(!names.length || names.every(n => P.list.some(p => p.name === n))) return null;
+  const srcs = P.ss ? ['bl', 'ss'] : [(current() || {}).source || 'bl'];
+  if(!names.length || srcs.every(src => names.every(n => nameTaken(n, src)))) return null;
   return h('button', {class: 'small diffSetBtn', onclick: () => difficultySetDialog(onCreated),
     title: t('ps.dsTip', '今のセットを写して、難しさだけを変えたセットを作ります（遊び比べる用）')}, t('ps.dsBtn', '難しさ違いのセットを作る'));
 }
@@ -233,32 +281,45 @@ const DS_ERRORS = {
   'too-many-presets': 'セットは10個までです。選んだ数だけ足すと超えるので、使っていないセットを消してから作ってください',
   'bad-levels': '作る段階を1つ以上選んでください',
   'bad-value': '曲数は 1〜50 曲です',
+  'no-ss-player': ERRORS['no-ss-player'],
 };
 
-/** 難しさ違いのセットを作る小さな画面。作る段階（同じ名前のセットがある段階は選べない）と曲数を選び、今のセットを写して作る。
- *  初期値はサーバーの setDefault・setSize（着実とチャレンジング・7曲）。作ったら onCreated(最初に作ったセットの id) */
+/** 難しさ違いのセットを作る小さな画面。作る段階（作る取り先に同じ名前のセットがある段階は選べない）と曲数と取り先（ScoreSaber の
+ *  プレイヤーがある時）を選び、今のセットを写して作る。初期値はサーバーの setDefault・setSize（着実とチャレンジング・7曲）。
+ *  作ったら onCreated(最初に作ったセットの id) */
 export function difficultySetDialog(onCreated){
   const close = () => { back.remove(); document.removeEventListener('keydown', onEsc); };
   const onEsc = e => { if(e.key === 'Escape') close(); };
   const cur = current();
+  const src = sourceChoice(cur ? cur.source : 'bl', () => fillLevels());
   const msg = h('p', {class: 'err small'});
-  const checks = P.diff.levels.map(lv => {
-    const exists = P.list.some(p => p.name === lv.setName);
-    const cb = h('input', {type: 'checkbox', value: lv.id, disabled: exists, checked: !exists && P.diff.setDefault.includes(lv.id)});
-    return h('label', {class: 'chk dsLevel' + (exists ? ' mute' : ''), dataset: {level: lv.id}}, cb,
-      h('span', {}, h('b', {}, levelName(lv.id)), ' ', h('span', {class: 'mute'}, levelWhat(lv)),
-        exists ? h('span', {class: 'mute'}, t('ps.dsExists', '（同じ名前のセットがもうあります）')) : null));
-  });
+  const levelsBox = h('div', {class: 'dsLevels'});
+  let checks = [];
+  /** 段階の欄（選んだ取り先で、同じ名前のセットがある段階は選べない。説明も取り先の物） */
+  function fillLevels(){
+    const to = src.value() || (cur ? cur.source : 'bl') || 'bl';
+    checks = P.diff.levels.map(lv => {
+      const exists = nameTaken(lv.setName, to);
+      const cb = h('input', {type: 'checkbox', value: lv.id, disabled: exists, checked: !exists && P.diff.setDefault.includes(lv.id)});
+      return h('label', {class: 'chk dsLevel' + (exists ? ' mute' : ''), dataset: {level: lv.id}}, cb,
+        h('span', {}, h('b', {}, levelName(lv.id)), ' ', h('span', {class: 'mute'}, levelWhat(lv, to === 'ss')),
+          exists ? h('span', {class: 'mute'}, t('ps.dsExists', '（同じ名前のセットがもうあります）')) : null));
+    });
+    levelsBox.replaceChildren(h('div', {class: 'mute small'}, t('ps.dsLevels', '作る段階')), ...checks);
+  }
+  fillLevels();
   const size = h('input', {type: 'number', class: 'num', id: 'dsSize', min: 1, max: 50, step: 1, value: String(P.diff.setSize)});
   const ok = h('button', {class: 'primary', onclick: create}, t('ps.create', '作る'));
   const box = h('div', {class: 'modal narrow', role: 'dialog', 'aria-modal': 'true'},
     h('h2', {}, t('ps.dsTitle', '難しさ違いのセットを作る')),
     h('p', {class: 'small'}, tf('ps.dsWhat', '「{name}」の設定を写して、難しさだけを変えたセットを作ります。', {name: cur ? cur.name : ''})),
-    h('div', {class: 'dsLevels'}, h('div', {class: 'mute small'}, t('ps.dsLevels', '作る段階')), checks),
+    levelsBox,
     h('label', {class: 'cond dsSize', for: 'dsSize'}, h('span', {}, t('ps.dsSize', '1つのセットの曲数')),
       h('span', {class: 'condCtl'}, size, h('span', {class: 'mute small'}, t('set.u.playlist_size', '曲')))),
+    src.el,
     h('ul', {class: 'small dsList'},
-      h('li', {}, t('ps.ds1', 'セットどうしで同じ曲（別の難易度も）は入れません（易しい方のセットから1曲ずつ交互に選びます）')),
+      h('li', {}, P.ss ? t('ps.ds1Src', 'セットどうしで同じ曲（別の難易度も）は入れません（易しい方のセットから1曲ずつ交互に選びます。同じ取り先のセットどうしだけ）')
+        : t('ps.ds1', 'セットどうしで同じ曲（別の難易度も）は入れません（易しい方のセットから1曲ずつ交互に選びます）')),
       h('li', {}, t('ps.ds2', 'プレイリスト名とファイル名はセットごとに別にします（例: 次回 着実・blnext-steady.bplist）')),
       h('li', {}, t('ps.ds3', '「全部のセットを書き込む」でまとめてゲームに入れ、遊んだ後にホームの振り返りでセットごとの結果を比べられます'))),
     msg,
@@ -273,7 +334,8 @@ export function difficultySetDialog(onCreated){
     if(!levels.length){ msg.textContent = t('ps.dsErr.bad-levels', DS_ERRORS['bad-levels']); return; }
     const n = Number(size.value);
     ok.disabled = true;
-    const r = await api('presets/difficulty-set', {copyFrom: cur ? cur.id : null, levels, size: size.value === '' ? size.value : n});
+    const r = await api('presets/difficulty-set', {copyFrom: cur ? cur.id : null, levels, size: size.value === '' ? size.value : n,
+      source: src.value()});
     ok.disabled = false;
     if(!r.ok){
       msg.textContent = DS_ERRORS[r.error] ? tf('ps.dsErr.' + r.error, DS_ERRORS[r.error], {names: r.key || ''}) : presetErr(r.error);
@@ -290,6 +352,16 @@ export function difficultySetDialog(onCreated){
 
 /** 開いているセットが組のセットか（このセットがオンで、ほかにもオンのセットがある）。on は開いているセットの今の値 */
 export const inGroup = on => !!on && P.group.some(id => id !== P.active);
+
+/** クールダウンの項目の近くに出す「〜がオンのセット（名前・名前）で共通」（ほかにも共通のセットがある時だけ。無ければ null）。
+ *  group はクールダウンの値が共通のセット（settings/get・save・reset の coolGroup。上の組 P.group と違い、BeatLeader と ScoreSaber をまたぐ。
+ *  core/settings.py の COOLDOWN_KEYS）、label はその画面での exclude_other_sets の項目の名前 */
+export function coolShared(group, label){
+  if(!group || group.length < 2) return null;
+  const mixed = group.some(p => p.source !== group[0].source);   // 取り先が違えば同じ名前のセットがあってよいので、タブと同じ印を付ける
+  return h('div', {class: 'condHint coolShared'}, tf('ps.coolShared', '「{label}」がオンのセット（', {label}),
+    group.flatMap((p, i) => [i ? t('ui.sep', '・') : '', mixed ? srcMark(p.source) : '', p.name]), t('ps.coolShared2', '）で共通'));
+}
 
 /** 組のセットの名前（選ぶ順）。開いているセットが P.group に無ければ（オンにした直後）最後に足す */
 function groupNames(){
@@ -310,7 +382,7 @@ export function rebuildDialog(onPick){
   const box = h('div', {class: 'modal narrow', role: 'dialog', 'aria-modal': 'true'},
     h('h2', {}, t('ps.rbTitle', 'リストを作り直す')),
     h('p', {class: 'small'}, tf('ps.rbWhat', '「{name}」は、ほかのセットと同じ曲を入れない組のセットです（組: {names}）。', {
-      name: cur ? cur.name : '', names: groupNames().join('・')})),
+      name: cur ? cur.name : '', names: groupNames().join(t('ui.sep', '・'))})),
     h('div', {class: 'rbChoices'}, all,
       choice(false, t('ps.rbOne', 'このセットだけ作り直す'),
         t('ps.rbOneDesc', 'ほかのセットのリストはそのままにして、そこに無い曲から選びます'))),
@@ -392,9 +464,9 @@ export function archiveDialog(onPick){
   }
   function row(x){
     const facts = [x.level ? levelName(x.level) : t('ps.lv.customShort', 'カスタム'),
-      x.modes.map(m => t('mode.' + m, MODE_NAMES[m] || m)).join('・'),
+      x.modes.map(m => t('mode.' + m, MODE_NAMES[m] || m)).join(t('ui.sep', '・')),
       tf('ps.arSize', '{n}曲', {n: x.playlistSize})];
-    if(x.starMin || x.starMax) facts.push('★' + (x.starMin ? x.starMin : t('ps.arAuto', '自動')) + '〜' + (x.starMax || ''));
+    if(x.starMin || x.starMax) facts.push('★' + (x.starMin ? x.starMin : t('ps.arAuto', '自動')) + t('ui.range', '〜') + (x.starMax || ''));
     let armed = null;
     const del = h('button', {class: 'small danger arDel', onclick: async () => {
       if(!armed){   // 2回押して消す（間違えて消さないように。設定画面の「このセットを消す」と同じ）
@@ -419,10 +491,10 @@ export function archiveDialog(onPick){
     }}, t('ps.arBack', '戻す'));
     return h('li', {class: 'arItem', dataset: {preset: x.id}},
       h('div', {class: 'arInfo'},
-        h('b', {class: 'arName'}, x.name),
-        h('div', {class: 'mute small'}, facts.join('・')),
+        h('b', {class: 'arName'}, showMarks() || x.source === 'ss' ? srcMark(x.source) : null, x.name),
+        h('div', {class: 'mute small'}, facts.join(t('ui.sep', '・'))),
         h('div', {class: 'mute small'}, h('span', {class: 'when'}, tf('ps.arAt', '{t} にアーカイブ', {t: md(x.archivedAt)})),
-          x.lastExport ? [' ／ ', h('span', {class: 'when'}, tf('ps.arExp', '最後の出力 {t}', {t: md(x.lastExport)}))] : null)),
+          x.lastExport ? [t('ui.slash', ' ／ '), h('span', {class: 'when'}, tf('ps.arExp', '最後の出力 {t}', {t: md(x.lastExport)}))] : null)),
       h('div', {class: 'arActs'}, back_, del));
   }
 }

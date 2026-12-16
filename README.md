@@ -2,7 +2,7 @@
 
 BeatLeader の公開データから「次に遊ぶと総PP（有効PP）が伸びそうな曲」を選んで、Beat Saber のプレイリストにする Windows 用のアプリです。
 
-*A Windows app that picks the ranked maps most likely to raise your BeatLeader PP next session and turns them into a Beat Saber playlist. The UI is Japanese only for now.*
+English: [README.en.md](README.en.md)
 
 ![プレイリストの画面](web/guide/rec.webp)
 
@@ -11,9 +11,12 @@ BeatLeader の公開データから「次に遊ぶと総PP（有効PP）が伸�
 - **次に遊ぶ曲のおすすめ**: 曲ごとに、次に遊んだ日に出せそうな精度（推定精度）・増える総PP の見込み・その日にクリアできる見込みを出し、総PP が伸びやすい曲を選びます。推定には、自分の記録と、国内順位の近い人の記録を使います。
 - **難しさ違いのセット**: 着実・標準・チャレンジングなど、条件の違うリストをいくつも持てます。★の範囲・曲数・難しさはセットごとに変えられます。しばらく使わないセットはアーカイブしておき、後で戻せます（しまっている間は、ほかのセットのリストに影響しません）。
 - **ゲームに入れる**: Beat Saber のフォルダに書き込む・BSManager のワンクリック・.bplist のファイルに保存、の 3 通り。
-- **振り返り**: 遊んだ後に開くと、前回のリストの曲ごとの推定と結果、増えた総PP（最後に伸ばした日の分と、出力してからの合計）、伸ばした曲、抜いた人・抜かれた人を見られます。伸ばした曲は、初めてクリアした曲やプレイリストの外で遊んだ曲も全部並び、★・精度の伸び・ミスの数・曲の PP と総PP の増えなどを出します。見出しの右端に小さく「blnext」と出るので、切り取って SNS に載せても何のアプリの画面か分かります。
+- **振り返り**: 遊んだ後に開くと、前回のリストの曲ごとの推定と結果、増えた総PP（最後に伸ばした日の分と、出力してからの合計）、伸ばした曲、抜いた人・抜かれた人を見られます。伸ばした曲は、初めてクリアした曲やプレイリストの外で遊んだ曲も全部並び、★・精度の伸び・ミスの数・曲の PP と総PP の増えなどを出します。見出しの右端に小さく「blnext」と出るので、切り取って SNS に載せても何のアプリの画面か分かります。ホームの一番上には、PP・世界順位・国内順位と前回の出力からの差をまとめたプロフィールのカードを出します。
+- **自分のリプレイを見る**: 曲を押すと、その曲の自分のリプレイを BeatLeader・ScoreSaber（使う人だけ）のページで開くボタンが出ます（ブラウザで開きます。ScoreSaber はリプレイが残っている物だけ）。
 - **続けて同じ曲を出さない**: 遊んだ日を数えて、続けて遊んだ曲やクリアできない日が続いた曲をしばらく休ませます。
+- **ScoreSaber も（使う人だけ）**: ホームの「ScoreSaber も使う」（ScoreSaber の準備）で ScoreSaber のプレイヤーを選ぶと、ScoreSaber のデータでも難しさ違いの 3 つのプレイリストまで作ります（新しい版にした時に一度だけ「ScoreSaber も使いますか？」と聞きます。初回の準備の最後からも続けられます）。セットごとに BeatLeader か ScoreSaber かを選び、ゲームの中のプレイリスト名の頭には「[BL]」「[SS]」が付きます。ホームも BeatLeader と ScoreSaber の表示を切り替えられます。ScoreSaber には挑戦の記録と acc / pass / tech の評価が無いので、ScoreSaber のセットではクリアの見込みなどは出ません（自己ベストの JD も、BeatLeader のリプレイからだけ読むので出ません）。
 - **アプリの中から更新**: 新しい版があれば知らせ、そのまま更新できます。
+- **日本語と英語**: 初めて起動した時は Windows の表示言語で決まり（日本語なら日本語・それ以外は英語）、設定の「画面」の「表示言語」で変えられます。ほかの言語は、言語パック（訳のファイル）を入れると選べます。
 
 ## 始め方
 
@@ -28,7 +31,7 @@ BeatLeader の公開データから「次に遊ぶと総PP（有効PP）が伸�
 
 - Windows 11（画面に Microsoft Edge WebView2 を使います。Windows 11 には入っています）
 - ゲームの中でプレイリストを読むための Mod「PlaylistManager」
-- BeatLeader のアカウントと、ランク曲のスコア
+- BeatLeader のアカウントと、ランク曲のスコア（ScoreSaber も使う時は、ScoreSaber のランク曲のスコアも）
 
 ## BeatLeader の統計を公開にする（おすすめ）
 
@@ -44,8 +47,9 @@ BeatLeader の統計が非公開だと、失敗や途中でやめた挑戦の記
 
 ## 通信とデータ
 
-- 通信するのは BeatLeader（公開 API にプレイヤーの ID を送ります。自己ベストのリプレイの先頭も読みます）・BeatSaver の CDN（曲の画像）・jsDelivr（ランク譜面の変化を確かめる公開のファイル）・GitHub（新しい版の確認と更新のダウンロード）だけです。あなたのデータをどこかへ送ることはしません。
-- BeatLeader への問い合わせは、BeatLeader の回数の上限より十分少なくしています。前回の取得から 12 時間（設定で変えられます）たっていなければ、起動しても自動では取りません。
+- 通信するのは BeatLeader（公開 API にプレイヤーの ID を送ります。自己ベストのリプレイの先頭も読みます）・ScoreSaber（ScoreSaber のプレイヤーを選んだ時だけ。公開 API にプレイヤーの ID を送ります）・BeatSaver の CDN（曲の画像）・jsDelivr（ランク譜面の変化を確かめる公開のファイル）・GitHub（新しい版の確認と更新のダウンロード）だけです。あなたのデータをどこかへ送ることはしません。
+- 曲を押した時は、その曲の自分のスコアとリプレイがあるかを、ScoreSaber（使う人だけ）と、手元に無い曲は BeatLeader にも 1 曲分だけ聞きます。
+- BeatLeader・ScoreSaber への問い合わせは、それぞれの回数の上限より十分少なくしています。前回の取得から 12 時間（設定で変えられます）たっていなければ、起動しても自動では取りません。
 - 設定と取得したデータは、`blnext.exe` の隣の `config`・`data`・`logs`・`exports` に置きます。インストーラーはありません。消す時はフォルダごと消してください。
 
 ## 困った時・不具合の報告
@@ -53,6 +57,11 @@ BeatLeader の統計が非公開だと、失敗や途中でやめた挑戦の記
 - 設定 →「このアプリについて」→「不具合を報告」で、版と Windows の版を入れた [Issues](https://github.com/Oz-Co-two/blnext/issues) のページが開きます。
 - 起動しない時は、ダウンロードした zip を右クリック →「プロパティ」→「許可する」にチェックしてから展開し直してください（インターネットから来たファイルの印で、部品を読み込めないことがあります）。
 - 同じ所の「ログのフォルダを開く」で開くフォルダのファイルを添えてもらえると、原因を調べやすくなります。ログには BeatLeader に問い合わせた URL（プレイヤー ID）と、失敗した時はアプリのフォルダの場所が入ることがあります。
+
+## 訳
+
+アプリの画面は、言語パック（JSON のファイル 1 つ）で訳せます。作り方は [言語パックの作り方](docs/language-packs.md)、訳を公式のアプリに入れる送り方は
+[CONTRIBUTING.md](CONTRIBUTING.md)、訳に協力してくれた人は [TRANSLATORS.md](TRANSLATORS.md) にあります。
 
 ## 開発
 
@@ -67,13 +76,13 @@ py -3.14 -m venv .venv-build
 .venv-build\Scripts\python.exe tools\run_tests.py    # テスト（単体・画面の操作・画面の比較。ヘッドレスの Edge を使う）
 ```
 
-- 仕様は [`docs/spec.md`](docs/spec.md)、実装の前に調べたことは [`docs/investigation.md`](docs/investigation.md)、テストの使い方は [`tests/README.md`](tests/README.md)、開発の約束は [`CLAUDE.md`](CLAUDE.md)。
+- 仕様は [`docs/spec.md`](docs/spec.md)、実装の前に調べたことは [`docs/investigation.md`](docs/investigation.md)、テストの使い方は [`tests/README.md`](tests/README.md)、開発の約束は [`CLAUDE.md`](CLAUDE.md)（仕組みと経緯の詳しいメモは [`docs/開発メモ/`](docs/開発メモ/)）。
 - 本体は `core/`（取得 → 保存 → 推定 → 出力）、ローカルサーバーは `serve.py`、画面は `web/`。
-- PP の計算は BeatLeader の式（PPv4.1）の移植です（`core/estimate/ppcalc.py`）。
+- PP の計算は BeatLeader の式（PPv4.1）の移植です（`core/estimate/ppcalc.py`）。ScoreSaber の式は `core/estimate/sspp.py`、ScoreSaber のデータは別の DB（`data/blnext-ss.db`）に置きます。
 
 ## ライセンス
 
 [GNU General Public License v3](LICENSE)。保証はありません。使っている部品は [`THIRD_PARTY_NOTICES.txt`](THIRD_PARTY_NOTICES.txt) にあります。
 アプリの骨組みは [NLM（Non-Linear Mapper Oz-Co2 版）](https://github.com/Oz-Co-two/nlm-oz-co2) から流用しました。
 
-BeatLeader・Beat Saber の公式のアプリではありません。
+BeatLeader・ScoreSaber・Beat Saber の公式のアプリではありません。

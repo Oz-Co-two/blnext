@@ -124,6 +124,13 @@ def op_write_all(ui, mp):
     return '2個のセットのプレイリストを書き込みました'
 
 
+def op_rebuild_all(ui, mp):
+    ui.serve.SETTINGS.add_preset('B', copy_from='p1')
+    ui.open('recommend')
+    ui.click_sel('.presetExtra button', text='全部のセットを作り直す')
+    return '2個のセットを作り直しました'
+
+
 def op_oneclick_all(ui, mp):
     fake_oneclick(ui, mp)
     ui.serve.SETTINGS.add_preset('B', copy_from='p1')
@@ -133,8 +140,8 @@ def op_oneclick_all(ui, mp):
 
 
 OPS = [op_rebuild, group_op('組のセット全部', '交互に選び直しました'), group_op('このセットだけ', '今のデータでリストを作り直しました'), op_difficulty_set,
-       op_write, op_oneclick, op_file_native, op_file_browser, op_write_all, op_oneclick_all]
-OP_IDS = ['rebuild', 'groupAll', 'groupOne', 'difficultySet', 'write', 'oneclick', 'fileNative', 'fileBrowser', 'writeAll', 'oneclickAll']
+       op_write, op_oneclick, op_file_native, op_file_browser, op_write_all, op_oneclick_all, op_rebuild_all]
+OP_IDS = ['rebuild', 'groupAll', 'groupOne', 'difficultySet', 'write', 'oneclick', 'fileNative', 'fileBrowser', 'writeAll', 'oneclickAll', 'rebuildAll']
 
 
 # ---- 出す ----
@@ -272,6 +279,20 @@ def test_no_warning_when_operation_fails(ui, monkeypatch, tmp_path):
         ui.click_sel('.pendBar > button', text='作り直す')
         toast_has(ui, '操作に失敗しました', 'err')
     quiet(ui)
+    # 全部のセットを作り直す（操作そのものの失敗・1つだけ作れなかった）
+    s.SETTINGS.add_preset('C', copy_from='p1')
+    ui.open('recommend')
+    with monkeypatch.context() as m:
+        m.setitem(s.API, 'recommend/rebuild-all', fail('internal'))
+        ui.click_sel('.rebuildAll')
+        toast_has(ui, '操作に失敗しました', 'err')
+        quiet(ui)
+        real = s._lists
+        m.setitem(s.API, 'recommend/rebuild-all', s._api_recommend_rebuild_all)
+        m.setattr(s, '_lists', lambda view, *a, **k: real(view, *a, **k) if view.preset == 'p1' else (None, None))
+        ui.click_sel('.rebuildAll')
+        toast_has(ui, '作れなかったセット: C（', 'err')
+        quiet(ui)
     # 難しさ違いのセットを作る
     with monkeypatch.context() as m:
         m.setitem(s.API, 'presets/difficulty-set', fail('too-many-presets'))

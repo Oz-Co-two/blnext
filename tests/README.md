@@ -37,17 +37,27 @@ CPU は減らず、見た目が変わった。
 | `visual/` | 画面の比較（決まった画面を撮り、基準の写真と画素で比べる） | ヘッドレスの Edge（e2e とは別） |
 | `release/` | **公開の直前だけ**流す特別なテスト（アプリの中の更新の失敗の時の分岐）。全グループには入らず、`run_tests.py release` と指名した時と、`tools/make_release.py` を起動した時だけ流れる | 使わない |
 
-- どれもネットに出ない（`BLN_NO_NET=1`）。BeatLeader の応答は `_lib/fakebl.py`（作り物）。画面のデータは `_lib/fixture_data.py` が
-  作り物の BeatLeader から取得して作る（長い名前・日本語・絵文字・HTML のタグに見える名前を混ぜている）。
+- どれもネットに出ない（`BLN_NO_NET=1`）。BeatLeader の応答は `_lib/fakebl.py`、ScoreSaber の応答は `_lib/fakess.py`（どちらも作り物。
+  ScoreSaber の譜面 i は BeatLeader の譜面 `LB%03d` と同じ曲）。画面のデータは `_lib/fixture_data.py` が
+  作り物の BeatLeader から取得して作る（長い名前・日本語・絵文字・HTML のタグに見える名前を混ぜている）。ScoreSaber の DB も作り物の ScoreSaber から
+  作るが、設定の `ss_player_id` は入れない（BeatLeader だけの人の画面のまま）。ScoreSaber のセットを見るテストは `app.ss_id` を入れる
+  （`e2e/test_screens.py` の `ss_set`。ホームの ScoreSaber の表示は `ss_home`。後始末は `ui`・visual の `reset` が ScoreSaber の DB のリスト・固定・出力の記録も消す）。
+  ScoreSaber も2回取得してあり、その間に1曲伸ばし・1曲初めてクリアし・1人抜いている（ホームの「前回からの変化」）。人の PP は自分の総PP がスコアから求めた値と合うように並べてある。
 - 画面のテストは Edge を1つ起動して使い回し、テストごとに設定・足したセット（並べ替えた順も）・固定・外した曲・テストで出力した記録を
   戻す（`e2e/conftest.py` の `ui`）。
   消したセットの id は使い回さないので、テストで足したセットの id は毎回違う（`p2` と決め打ちせず、`add_preset` が返した id を使う）。
+- 「自分のリプレイ」（曲を押すと出る行）の答えは、`_lib/fakereplays.py` の `fake_replays` で作り物の口に向ける。向けなければネットに出ず「確かめられませんでした」になる（BeatLeader の手元のスコアの分はボタンが出る）。
 - ワンクリック（`bsplaylist://`）のテストは `oneclick.launch` を必ず差し替える（本物を呼ぶと、この PC の BSManager が起動する）。
+- 画面の操作で取得（のふり）を始めたテストは、続けて本文を押す前に取得の終わりを待つ（上の帯の進み具合 `#strip` が消えると本文が上へ約 40px ずれ、
+  探した位置と押す間にずれると別の所を押す。全部を同時に流す重い時だけ落ちた＝`test_ss_ui.py` の `test_choose_ss_player_and_switch_a_set`）。小さな画面の中は動かない。
   各テストの終わりにページのエラー（例外・console.error・ブラウザのログのエラー）が無いことも確かめる。
 - 撮った画像は `test-out/screens/<画面>_<幅>.png`。崩れは画像を使わずに見つける（`tools/cdp.py` の `LAYOUT_JS`）:
   ページの横のはみ出し・カードからのはみ出し・「…」以外での文字の切れ・ボタンや入力欄の重なり・null/undefined/NaN の表示。
 - **新しい画面・ダイアログ・開いた状態を足したら** `e2e/test_screens.py` の `STATES`（画面そのものなら `tools/cdp.py` の `SCREENS`）に足す。
   文字を最大（145%）にした時も崩れないか確かめたい状態は `LARGE_STATES` にも足す（全画面は `test_screen_large_text` が幅 960・1280 で確かめる）。
+- **表示言語**（2026-12-13）: テストの「自動」は日本語（`tests/conftest.py`・`tools/cdp.py` が `BLN_OS_LANG=ja`・`BLN_LANG` を外す）。英語の画面は
+  `e2e/test_english.py` が全画面 × 幅・`STATES`（幅 960）・文字の最大（全画面と `LARGE_STATES`）を英語で開き、崩れと画面に残った日本語（利用者のデータを除く）を確かめる
+  （`STATES` に足した状態は英語でも見る。準備の中の日本語の字は en.json の英語に置き換えて動かす）。キーと英語の対応は `unit/test_i18n.py`。
 - 枠からのはみ出しの確かめは、枠の中の「横にスクロールする所・切って隠す所」に入った物を除く。2026-10-16 までは本文（`#main`。縦の
   スクロールのため overflow:auto）まで見てしまい、本文の中のはみ出しを全部見逃していた（似ている人の表が幅 960 ではみ出していた）。
 - 本物のデータで見たい時は `tools/cdp.py check --data <書き込み先>`（中は書き換わることがある）。

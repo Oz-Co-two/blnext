@@ -1,8 +1,9 @@
 """出力したプレイリストの結果を Markdown の表にする開発用の道具（遊んだ後の振り返りを記録して、数値の調整に使う）。
 
 使い方: .venv-build/Scripts/python.exe -X utf8 tools/play_report.py [--data <書き込み先>] [--run <出力の回>] [--session [時間]]
-        [--since <日時>] [--out <ファイル>]
-  --data の data/blnext.db を読むだけ（書き換えない）。--run を省くと最後に出力した回。結果は、その出力から同じセットの次の出力
+        [--since <日時>] [--out <ファイル>] [--source ss]
+  --data の data/blnext.db を読むだけ（書き換えない）。--source ss は ScoreSaber の DB（data/blnext-ss.db。ScoreSaber のセットの出力。
+  プレイヤーは ss_player_id。挑戦の記録が無いので、結果は自己ベストの更新だけで見る）。--run を省くと最後に出力した回。結果は、その出力から同じセットの次の出力
   （無ければ今）までの挑戦の記録（アテンプト）・自己ベストの更新・自分の PP と国内順位で見る（別のセットの出力では切らない。
   難しさ違いのセットを続けて出力して、同じ日に遊ぶため）。
   --session: 難しさ違いのセットを同じ日に並べて遊んだ時の比べ。最後の出力（--run があればその回）からさかのぼって 時間（省くと 6）
@@ -286,14 +287,15 @@ def main():
     ap.add_argument('--session', type=float, nargs='?', const=SESSION_HOURS, default=None, metavar='時間')
     ap.add_argument('--since', default=None, metavar='日時', help='結果をこの時刻から数える（例 "2026-11-01 12:00"・日付だけなら0時）')
     ap.add_argument('--out', default='')
+    ap.add_argument('--source', default='bl', choices=('bl', 'ss'))
     a = ap.parse_args()
     since = int(datetime.fromisoformat(a.since).timestamp()) if a.since else None
     data = os.path.abspath(a.data)
     with open(os.path.join(data, 'config', 'settings.json'), encoding='utf-8') as f:
         cfg = json.load(f)
-    pid = cfg['player_id']
+    pid = cfg.get('ss_player_id' if a.source == 'ss' else 'player_id')
     names = {p['id']: p.get('name') or p['id'] for p in cfg.get('presets') or [] if isinstance(p, dict) and p.get('id')}
-    uri = 'file:%s?mode=ro' % os.path.join(data, 'data', 'blnext.db').replace('\\', '/')
+    uri = 'file:%s?mode=ro' % os.path.join(data, 'data', 'blnext-ss.db' if a.source == 'ss' else 'blnext.db').replace('\\', '/')
     c = sqlite3.connect(uri, uri=True)
     c.row_factory = sqlite3.Row
     if a.session is not None:

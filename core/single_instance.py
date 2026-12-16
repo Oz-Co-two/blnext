@@ -191,9 +191,10 @@ def activate(hwnd):
 
 
 def _lang(data_root):
+    """知らせの言語（設定ファイルの表示言語。自動・設定ファイルが無ければ OS の言語・前の版の設定ファイルは日本語。core/langpack.py）"""
     try:
-        with open(os.path.join(data_root, 'config', 'settings.json'), encoding='utf-8') as f:
-            return 'en' if json.load(f).get('lang') == 'en' else 'ja'
+        from .langpack import settings_lang
+        return settings_lang(data_root)
     except Exception:
         return 'ja'
 

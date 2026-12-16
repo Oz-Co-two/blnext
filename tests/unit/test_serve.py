@@ -376,9 +376,9 @@ def test_refresh_cancel_when_idle(server):
 
 def test_no_data_answers(server):
     # 取得前（データなし）: おすすめ・似ている人は hasData:false、出力・操作は失敗の種類を返す
-    assert api(server, 'recommend') == {'ok': True, 'hasData': False, 'preset': 'p1'}
-    assert api(server, 'recommend/rebuild') == {'ok': True, 'hasData': False, 'preset': 'p1'}
-    assert api(server, 'recommend/replays') == {'ok': True, 'hasData': False, 'preset': 'p1'}
+    assert api(server, 'recommend') == {'ok': True, 'hasData': False, 'preset': 'p1', 'source': 'bl'}
+    assert api(server, 'recommend/rebuild') == {'ok': True, 'hasData': False, 'preset': 'p1', 'source': 'bl'}
+    assert api(server, 'recommend/replays') == {'ok': True, 'hasData': False, 'preset': 'p1', 'source': 'bl'}
     assert api(server, 'similar') == {'ok': True, 'hasData': False}
     assert api(server, 'export') == {'ok': False, 'error': 'nothing-to-export'}
     assert api(server, 'export/file') == {'ok': False, 'error': 'nothing-to-export'}
@@ -386,7 +386,7 @@ def test_no_data_answers(server):
     assert api(server, 'similar/compare', {'id': '1'})['error'] == 'bad-request'
     for body in ({'action': 'pin', 'id': 'LB001'}, {'action': 'pin', 'id': 5}):
         assert api(server, 'recommend/action', body)['error'] == 'bad-request'
-    assert api(server, 'recommend/action', {'action': 'reset'}) == {'ok': True, 'hasData': False, 'preset': 'p1'}   # reset は曲を指さない
+    assert api(server, 'recommend/action', {'action': 'reset'}) == {'ok': True, 'hasData': False, 'preset': 'p1', 'source': 'bl'}   # reset は曲を指さない
     assert api(server, 'recommend', {'preset': 'p9'})['error'] == 'no-preset'
     assert api(server, 'recommend', {'preset': 5}) == {'ok': False, 'error': 'bad-request'}
 

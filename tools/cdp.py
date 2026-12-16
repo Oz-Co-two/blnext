@@ -224,6 +224,9 @@ if(document.documentElement.scrollWidth>W+1) out.push({kind:'page',where:'html',
 const roots=[...document.querySelectorAll('#topbar,#strip,#main,.modal')].filter(vis);
 // 本文・小さな画面そのものが横にはみ出す（横のスクロールバーが出る）
 for(const root of roots) if(root.scrollWidth>root.clientWidth+1) add('page',root,'scrollWidth '+root.scrollWidth+' > '+root.clientWidth);
+// 小さな画面がウィンドウの上下からはみ出す（中でスクロールしないので、見出しやボタンに届かない。文字を大きくした時に起きた）
+for(const m of document.querySelectorAll('.modal')){ if(!vis(m)) continue; const r=m.getBoundingClientRect();
+  if(r.top<-1||r.bottom>innerHeight+1) add('page',m,'top '+Math.round(r.top)+' bottom '+Math.round(r.bottom)+' / '+innerHeight); }
 // 枠（カード等）からのはみ出し。枠の中で横にスクロールする所・切って隠す所（「…」で切る文字など）に入っている物は除く
 // （見えている分はその親の中にあり、親のほうを確かめる）。#main は縦のスクロールのために overflow:auto なので、枠より外の親は
 // 見ない（2026-10-16 まで #main を見てしまい、本文の中のはみ出しを全部見逃していた）
@@ -269,8 +272,9 @@ def _cov_paint(functions, n):
 class App:
     """serve.py＋ヘッドレスの Edge でアプリの画面を開いて操作する。with 文で使う（終了時に後始末）"""
 
-    def __init__(self, width=1280, height=900, data_dir=None, js_coverage=False):
+    def __init__(self, width=1280, height=900, data_dir=None, js_coverage=False, tricky=True):
         self.width, self.height, self.given_data = width, height, data_dir
+        self.tricky = tricky   # False＝作り物のデータに守りを試す名前（HTML の字など）を入れない（使い方の画像。fixture_data.build）
         self.js_coverage = js_coverage
         self.cov = {}   # url のパス → bytearray（動いた文字）
         self._id, self._nav, self._events = 0, 0, []
@@ -294,9 +298,11 @@ class App:
             sys.path.insert(0, str(ROOT))
             sys.path.insert(0, str(ROOT / "tests" / "_lib"))
             import fixture_data
-            self.info = fixture_data.build(self.data_dir)
+            self.info = fixture_data.build(self.data_dir, tricky=self.tricky)
         os.environ["BLN_DATA_DIR"] = self.data_dir
         os.environ["BLN_NO_NET"] = "1"
+        os.environ["BLN_OS_LANG"] = "ja"   # 表示言語の「自動」は日本語（英語を見る時は設定 lang を en に）
+        os.environ.pop("BLN_LANG", None)
         sys.path.insert(0, str(ROOT))
         sys.modules.pop("serve", None)   # serve は import した時に BLN_DATA_DIR を読む
         import serve
@@ -362,6 +368,8 @@ class App:
             self.httpd.server_close()
         try:
             self.serve.STORE.close()   # DB を閉じてから一時フォルダを消す
+            if getattr(self.serve, 'SS_STORE', None) is not None:   # ScoreSaber の DB（使った時だけ開いている）
+                self.serve.SS_STORE.close()
         except Exception:
             pass
         for d in (getattr(self, "profile", None), None if self.given_data else getattr(self, "data_dir", None)):

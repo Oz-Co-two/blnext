@@ -71,6 +71,9 @@ def test_manual_update_opens_releases(ui, upd, monkeypatch, mode, why):
     ui.until(TEXT + ".includes(%r)" % why, what='理由')
     ui.click_sel('.updDlg button', text='リリースページを開く')
     ui.until("!" + DLG, what='閉じる')
+    end = time.time() + 5   # 画面は update/open の答えを待たずに閉じる（全部のテストを同時に流す重い時は、答えが閉じた後になる）
+    while not opened and time.time() < end:
+        time.sleep(0.05)
     assert opened == [ui.serve.app_update.RELEASES_URL]
 
 

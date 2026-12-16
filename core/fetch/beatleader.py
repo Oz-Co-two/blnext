@@ -3,6 +3,7 @@
 import json, logging, math
 from urllib.parse import quote
 
+from .http import NetError, score_id_of
 from .replay import is_replay_url
 
 log = logging.getLogger('bln.bl')
@@ -229,6 +230,22 @@ def scores_page(c, pid, page, sort='date'):
     """自分のランクのスコア。sort='lastTryTime' で最近挑戦した順（プレイ回数・最終挑戦日時の更新を拾う）"""
     res = c.get('/player/%s/scores' % pid, type='ranked', sortBy=sort, order='desc', count=SCORES_PAGE, page=page)
     return each(_data(res), norm_score, 'score'), _total(res)
+
+
+def my_score(c, pid, h, mode, difficulty):
+    """1曲（ハッシュ・モード・難易度の名前）の、その人の自己ベストのスコアの ID。スコアか譜面が無ければ None（ランクかどうかに関係なく返る。
+    手元に無い曲＝ScoreSaber だけでランクの曲のリプレイのページを開くため）。想定外の形は NetError bad-json"""
+    path = '/score/' + '/'.join(quote(str(x), safe='') for x in (pid, h, difficulty, mode))
+    try:
+        res = c.get(path)
+    except NetError as e:
+        if e.code == 'http-404':
+            return None
+        raise
+    sid = score_id_of(res)
+    if sid is None:
+        raise NetError('bad-json', 'score of %s' % path)
+    return sid
 
 
 def accgraph(c, pid):

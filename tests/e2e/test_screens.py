@@ -2,7 +2,7 @@
 # 新しい画面・ダイアログ・開いた状態を足したら STATES に1つ足す。崩れの見つけ方は tools/cdp.py の LAYOUT_JS
 import pytest
 
-from conftest import OUT, SCREENS, WIDTHS, FakeRefresher, FakeUpdater, fake_players, many_passed, since_export
+from conftest import OUT, SCREENS, WIDTHS, FakeRefresher, FakeUpdater, fake_players, fake_replays, many_improved, many_passed, since_export
 from fakebs import fake_installs
 
 # 開いた後の状態（画面, 名前, 準備の JS / 関数）
@@ -23,20 +23,39 @@ STATES = [
                                           a.until("!!document.querySelector('.condItem[data-key=star_min] .condHint')"))),
     ('recommend', 'bsdir', lambda a: (a.click_sel('button', text='変える'), a.until("!!document.querySelector('.bsItem, .bsList p')"))),
     ('similar', 'pick', lambda a: (a.click_sel('table.list tbody tr', index=0), a.until("document.querySelectorAll('.scrollBox tr').length>1"))),
-    # セットが3つ（長い名前も）: おすすめのタブ・全部書き込むボタン、似ている人のタブ、設定のセットの部分、ホームの振り返りのタブ
+    # セットが3つ（長い名前も）: おすすめのタブ・全部書き込むボタン、似ている人の画面（計算の設定が同じなのでタブは出ない）、
+    # 設定のセットの部分、ホームの振り返りのタブ
     ('recommend', 'presets', lambda a: (add_presets(a), a.open('recommend'))),
     ('recommend', 'addPreset', lambda a: (a.click_sel('.presetTab.add'), a.until("!!document.querySelector('.modal')"))),
     # アーカイブの小さな画面（アーカイブしたセットが2つ。長い名前・最後の出力の日も）。タブの並びの「アーカイブ」に数
     ('recommend', 'archiveDialog', lambda a: (archive_presets(a), a.open('recommend'), a.click_sel('.presetArc'),
                                               a.until("document.querySelectorAll('.arDlg .arItem').length===2"))),
     ('similar', 'presets', lambda a: (add_presets(a), a.open('similar'))),
+    # 似ている人の計算の設定が違うセットがある: まとまりのタブ（長い名前をつないで「…」で切ったタブも）
+    ('similar', 'groups', lambda a: (sim_groups(a), a.open('similar'), a.until("document.querySelectorAll('.simGroups .presetTab').length===2"))),
     ('settings', 'presets', lambda a: (add_presets(a), a.open('settings'),
                                        a.js("document.getElementById('setPreset').scrollIntoView(); true"))),
     ('home', 'presets', lambda a: (a.serve._api_export({'preset': add_presets(a)}), a.open('home'))),
     # 抜かれた人が多い（25人。枠の中でスクロール）・抜いた人は9人。見出しの人数
     ('home', 'manyPassed', lambda a: a.open('home')),
-    # 前回の出力から（上下の人の表の2段の見出しと2列・タイルの2行目）
+    # 伸ばした曲が12曲（長い曲名・モード・印・前 → 今の精度など。枠は10曲が入る高さ）・抜かれた人も多い。狭い時は曲の PP を下の段に
+    ('home', 'manyImproved', lambda a: a.open('home')),
+    # 上と同じ曲・人で、伸ばした曲の列の幅を決めた（400px。残りを抜いた人・抜かれた人で分ける。狭い時は入る幅まで縮める・1列でも 400px）
+    ('home', 'chgWidth', lambda a: (a.serve.SETTINGS.update({'home_improved_width': 400}), a.open('home'),
+                                    a.until("document.querySelector('.chgGrid').classList.contains('fixedW')"))),
+    # 曲を押して「自分のリプレイ」の行を開いた（ScoreSaber も使う人。replays.js）: 伸ばした曲が12曲の1・2・12曲目（2曲目からは DB に無い曲
+    # ＝確かめられなかった）・前回のプレイリストの結果の表の3行。プレイリストの画面（プレイ済み・未プレイ）と、似ている人の共通曲の表も
+    ('home', 'replays', lambda a: (ss_player(a), a.open('home'), open_songs(a, 'ul.chg li.chgImp', [0, 1, 11]),
+                                   open_songs(a, '.revTable tbody tr.rpRow', [0, 1, 2]), replays_ready(a, 6))),
+    ('recommend', 'replays', lambda a: (ss_player(a), a.open('recommend'), a.click_sel('.recList .recRow:has(.badge.played) .songName'),
+                                        a.click_sel('.recList .recRow:has(.badge.unplayed) .songName'), replays_ready(a, 2))),
+    ('similar', 'replays', lambda a: (ss_player(a), a.open('similar'), a.click_sel('table.list tbody tr', index=0),
+                                      a.until("!!document.querySelector('.simCmp tr.rpRow')"), open_songs(a, '.simCmp tr.rpRow', [0, 2]),
+                                      replays_ready(a, 2))),
+    # 前回の出力から（上下の人の表の2段の見出しと2列・タイルの2行目・プロフィールのカードの差）
     ('home', 'sinceExport', lambda a: (since_export(a.serve), a.open('home'))),
+    # プロフィールのカードにアバターが来た（API の data: URL。setup_fakes が差し替える）
+    ('home', 'avatar', lambda a: (since_export(a.serve), a.open('home'), a.until("!!document.querySelector('.profAvatar.has')"))),
     # セットのタブをドラッグしている所（つかんだタブは薄く、落とす位置に線）
     ('recommend', 'tabDrag', lambda a: (add_presets(a), a.open('recommend'), tab_drag_over(a))),
     # 難しさ: 難しさ違いのセットが3つ（着実を開く。スライダーに印・pass の上限・ほかのセットと同じ曲を外した数）、
@@ -49,6 +68,11 @@ STATES = [
     # 組のセット（着実）で「組を交互に選び直す」を押した小さな画面（組全部か、このセットだけかを選ぶ）
     ('recommend', 'rebuildDialog', lambda a: (add_diff_sets(a), a.open('recommend'), a.click_sel('.groupBtn'),
                                               a.until("!!document.querySelector('.modal .rbChoice')"))),
+    # タブの並びの右のボタンが全部出ている（難しさ違いのセットを作る・組を交互に選び直す・全部のセットを作り直す・書き込む・ワンクリックで入れる）と、
+    # 「全部のセットを作り直す」を押して待っている間（ボタンの字が変わり、どれも押せない）
+    ('recommend', 'allButtons', lambda a: (all_buttons(a), a.open('recommend'), a.until("document.querySelectorAll('.presetExtra button').length===5"))),
+    ('recommend', 'rebuildingAll', lambda a: (all_buttons(a), a.open('recommend'), a.click_sel('.rebuildAll'),
+                                              a.until("document.querySelectorAll('.presetExtra button:disabled').length===5"))),
     # プレイリストの画像を選ぶ小さな画面（まとめの欄の画像を押す。cover.js）。読み込んだ画像を使っている時（そのタイルにも印）と、
     # 設定画面の「画像を選ぶ…」から開いた時
     ('recommend', 'coverDialog', lambda a: (a.click_sel('.recSum .coverBtn'),
@@ -57,6 +81,9 @@ STATES = [
                                             a.until("!!document.querySelector('.coverDlg .coverCustom .coverTile.on')"))),
     ('settings', 'coverDialog', lambda a: (a.click_sel('.coverCtl .coverPick'),
                                            a.until("document.querySelectorAll('.coverDlg .coverTile').length===6"))),
+    # 取得の途中の上の帯: BeatLeader と ScoreSaber を並べて取っている（2段）・BeatLeader だけ（1段）
+    ('home', 'refreshBoth', lambda a: (a.click_sel('#refreshBtn'), a.until("document.querySelectorAll('#strip .refMeter.both .stripBar').length===2"))),
+    ('home', 'refreshBl', lambda a: (a.click_sel('#refreshBtn'), a.until("document.getElementById('strip').innerText.includes('比較対象のスコア')"))),
     # 初回の準備の小さな画面: 見つかった人（長い名前）・取得の途中（比較対象の人数）・できた3つのリスト
     ('home', 'setupPlayer', lambda a: setup_player(a)),
     ('home', 'setupFetch', lambda a: (a.serve.SETTINGS.update({'player_id': a.self_id}), a.serve.STORE.set_meta('setup_pending', 1), a.open('home'),
@@ -79,11 +106,125 @@ STATES = [
                                         a.serve.STORE.set_meta('song_details_as_of', 1760000000), a.open('settings'),
                                         a.js("document.getElementById('grp_maps').scrollIntoView(); true"))),
     # 新しい版の知らせ（長い見出しも）・ダウンロードの途中
+    # 言語パックの小さな画面（設定の「表示言語」の［言語パック…］。一覧に日本語・English と、置いたパック（ko。訳が少しだけ・使えない訳つき））
+    ('settings', 'langPack', lambda a: (lang_pack(a), a.open('settings'), a.click_sel('#langPackBtn'),
+                                        a.until("document.querySelectorAll('.lpDlg .lpList tr[data-code]').length===3"))),
     ('settings', 'reportDialog', lambda a: (a.click_sel('#grp_about .reportIssue'), a.until("!!document.querySelector('.reportDlg')"))),
     ('settings', 'updatePrompt', lambda a: (a.click_sel('.updCheck'), a.until("!!document.querySelector('.updDlg .updNotes')"))),
     ('settings', 'updateRun', lambda a: (a.click_sel('.updCheck'), a.until("!!document.querySelector('.updDlg .updNotes')"),
                                          a.click_sel('.updDlg button', text='更新する'), a.until("!!document.querySelector('.updDlg .updBar')"))),
+    # ScoreSaber（段階 2）: ScoreSaber のセットを開いた（BL と SS の印のタブ・[SS] の名前・BL だけの物が無い一覧）・プレイ済みの曲を開いた
+    # （JD・BeatLeader の評価が無く、ScoreSaber のページのボタン）・ScoreSaber のプレイヤーを外した後の ScoreSaber のセット（タブと案内）・
+    # 取り先を選べるセットを足す小さな画面・難しさ違いのセットを作る小さな画面
+    ('recommend', 'ssSet', lambda a: (ss_set(a), a.open('recommend'), a.until("document.querySelectorAll('.presetTab .srcMark').length===2"))),
+    ('recommend', 'ssReason', lambda a: (ss_set(a), a.open('recommend'), a.click_sel('.recList .recRow:has(.badge.played) .songName'),
+                                         a.until("!!document.querySelector('.reasons .ssLb')"))),
+    ('recommend', 'ssNoPlayer', lambda a: (ss_set(a), a.serve.SETTINGS.update({'ss_player_id': ''}), a.open('recommend'),
+                                           a.until("!!document.querySelector('.card.empty') && !!document.querySelector('.presetTabs')"))),
+    ('recommend', 'addPresetSs', lambda a: (ss_player(a), a.open('recommend'), a.click_sel('.presetTab.add'),
+                                            a.until("!!document.querySelector('.modal .srcChoice')"))),
+    ('recommend', 'diffDialogSs', lambda a: (ss_set(a), a.open('recommend'), a.click_sel('.diffSetBtn'),
+                                             a.until("!!document.querySelector('.modal .srcChoice')"))),
+    # 設定: ScoreSaber のプレイヤーを名前で探した（候補が10人）・ScoreSaber のセット（取り先の欄・隠した項目の説明・名前の [SS]）
+    ('settings', 'ssPlayer', lambda a: ss_search(a)),
+    ('settings', 'ssSet', lambda a: (ss_set(a), a.open('settings'), a.js("document.getElementById('setPreset').scrollIntoView(); true"))),
+    # 似ている人の画面で ScoreSaber のセットを開いた（BL と SS で別のタブ・タブに BL/SS の印。PP の内訳の列は無い）
+    ('similar', 'ssSet', lambda a: (ss_set(a), a.open('similar'), a.until("document.querySelectorAll('.simGroups .presetTab .srcMark').length===2"))),
+    # ホーム（段階 3）: ScoreSaber の表示（上の切り替え・振り返りのタブに SS の印・伸ばした曲と抜いた人・目標の人・「· ScoreSaber」の印）、
+    # ScoreSaber のプレイヤーがあって BeatLeader の表示、ScoreSaber のデータがまだ無い時の案内
+    ('home', 'ssHome', lambda a: (ss_home(a), a.open('home'), a.until("!!document.querySelector('.homeSrc .presetTab.on[data-source=ss]')"))),
+    ('home', 'ssBlView', lambda a: (ss_player(a), a.open('home'), a.until("!!document.querySelector('.homeSrc .presetTab.on[data-source=bl]')"))),
+    # ScoreSaber の表示に公式のアイコンが来た（切り替えとプロフィールのカードの取り先の名前の左。API のふり＝setup_fakes。中身はアプリのアイコンの PNG）
+    ('home', 'ssIcons', lambda a: (ss_home(a), a.open('home'), a.until("document.querySelectorAll('.srcIcon').length===3"))),
+    ('home', 'ssNoData', lambda a: (a.serve.SETTINGS.update({'ss_player_id': '123456', 'home_source': 'ss'}), a.open('home'),
+                                    a.until("!!document.querySelector('.homeSrc') && !!document.querySelector('.card.empty')"))),
+    # ScoreSaber の準備（sssetup.js）: 起動した時に1回だけ聞く小さな画面・ホームのボタンから開いて BeatLeader の自分から探した（候補）・
+    # 設定から開いた（今のプレイヤーのまま進むボタン）・取得の途中（ホームの「続ける」から）・3つのリストができた
+    ('home', 'ssAsk', lambda a: (a.serve.STORE.set_meta('ss_offer', None), a.open('home'), a.until("!!document.querySelector('.ssAskDlg')"))),
+    ('home', 'ssWizard', lambda a: (a.click_sel('#main .ssStart'), a.until("!!document.querySelector('.ssDlg')"), a.click_sel('.ssDlg .ssFindMe'),
+                                    a.until("document.querySelectorAll('.ssDlg .result').length>0"))),
+    ('settings', 'ssWizard', lambda a: (ss_player(a), a.open('settings'), a.click_sel('.ssBox .ssWizard'),
+                                        a.until("!!document.querySelector('.ssDlg .ssCurrent:not([hidden])')"))),
+    ('home', 'ssWizardFetch', lambda a: (ss_resume(a), a.until("document.querySelectorAll('.ssDlg .refMeter.both .stripBar').length===2"))),
+    ('home', 'ssWizardReady', lambda a: (ss_resume(a), a.until("document.querySelectorAll('.ssDlg .setupSet').length===3", timeout=20))),
 ]
+
+
+def lang_pack(a):
+    """利用者の言語パックのフォルダ（書き込み先の config/lang/）に作り物の言語パック ko.json を置く（訳は 2 つ・'<' を含む使えない訳が 1 つ）。
+    テストの後で消す（ui の後始末は設定ファイルとDBだけなので、ここで消す物を app に覚えさせる）"""
+    import json, os
+    d = a.serve.LANGS.user_dir
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, 'ko.json')
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump({'lang.name': '한국어 (테스트)', 'lang.author': 'Tester', 'lang.for': 'v2.0.0',
+                   'nav.home': '홈', 'nav.settings': '설정', 'nav.guide': '<b>x</b>'}, f, ensure_ascii=False)
+    a.cleanup = getattr(a, 'cleanup', []) + [path]
+
+
+def open_songs(a, rows, nums):
+    """曲の行（rows の nums 番目）を押して「自分のリプレイ」の行を開く"""
+    for i in nums:
+        a.click_sel(rows + ' :is(.song, td.name)', index=i)
+
+
+def replays_ready(a, n):
+    """「自分のリプレイ」の行が n 個あり、見えるようにすると全部の答えが届く（聞くのは見えた行だけなので、順に画面に入れる）"""
+    assert a.js("document.querySelectorAll('.replayLine').length") == n
+    for i in range(n):
+        a.js("document.querySelectorAll('.replayLine')[%d].scrollIntoView({block:'center'}); true" % i)
+        a.until("!document.querySelectorAll('.replayLine')[%d].querySelector('[data-state=wait]')" % i, what='リプレイの答え')
+
+
+def ss_player(a):
+    """ScoreSaber のプレイヤー（作り物のデータの ScoreSaber の自分）を入れる"""
+    a.serve.SETTINGS.update({'ss_player_id': a.ss_id})
+
+
+def ss_resume(a):
+    """ScoreSaber の準備の途中（プレイヤーを選んだ）で開き直し、ホームの「ScoreSaber の準備を続ける」を押した所"""
+    ss_player(a)
+    a.serve.STORE.set_meta('ss_setup_pending', 1)
+    a.open('home')
+    a.click_sel('#main .ssStart[data-state=resume]')
+    a.until("!!document.querySelector('.ssDlg')")
+
+
+def ss_set(a):
+    """ScoreSaber のプレイヤーを入れ、p1 を写した ScoreSaber のセット（名前「ScoreSaber」）を足して開く。返り値はその id"""
+    ss_player(a)
+    return a.serve._api_presets_add({'name': 'ScoreSaber', 'copyFrom': 'p1', 'source': 'ss'})['id']
+
+
+def ss_home(a):
+    """ホームを ScoreSaber の表示にする: ScoreSaber のセットを2つ（長い名前も）足して出力し（振り返りのタブ。出力の後に取得していないので
+    曲は「記録なし」）、目標の国内順位を作り物の ScoreSaber にいる順位（10位）にする"""
+    sid = ss_set(a)
+    sid2 = a.serve._api_presets_add({'name': 'SS とても長いセットの名前_ABCDEFGHIJKL', 'copyFrom': sid})['id']
+    for p in (sid, sid2):
+        a.serve._api_export_file({'preset': p})
+    a.serve.SETTINGS.update({'home_source': 'ss', 'ss_target_country_rank': 10})
+
+
+def fake_ss_find(serve, monkeypatch):
+    """ss/find を作り物の ScoreSaber に向ける（ネットに出ない。待たない）"""
+    from core.fetch import scoresaber as ssapi
+    from core.fetch.scoresaber import SSClient
+    from fakess import FakeSS
+    fss = FakeSS()
+    monkeypatch.setattr(ssapi, 'INTERVAL', 0)
+    monkeypatch.setattr(serve.ssapi, 'SSClient', lambda ua: SSClient(ua, opener=fss))
+    return fss
+
+
+def ss_search(a):
+    """設定の「ScoreSaber のプレイヤー」で「Player 1」を探した所（候補が10人）"""
+    a.open('settings')
+    a.js("(()=>{const q=document.querySelector('.ssBox input[placeholder]:not([inputmode])'); q.value='Player 1'; return true;})()")
+    a.click_sel('.ssBox .ssSearch')
+    a.until("document.querySelectorAll('.ssResults .result').length===10")
+    a.js("document.querySelector('.row[data-key=ss_player_id]').scrollIntoView(); true")
 
 
 def few_similar(a):
@@ -113,8 +254,27 @@ def setup_stats(a):
     a.until("!!document.querySelector('.setupSkipStats')")
 
 
+def many_fakes(serve, screen, state, monkeypatch):
+    """ホームの「前回からの変化」の人・曲を多くする状態"""
+    if state in ('manyPassed', 'manyImproved', 'chgWidth') or (screen, state) == ('home', 'replays'):
+        many_passed(serve, monkeypatch)
+    if state in ('manyImproved', 'chgWidth') or (screen, state) == ('home', 'replays'):
+        many_improved(serve, monkeypatch)
+
+
 def setup_fakes(serve, state, monkeypatch):
     """初回の準備・更新の状態で使う、BeatLeader の検索・取得・更新のふり"""
+    if state == 'replays':
+        fake_replays(serve, monkeypatch)
+    if state in ('allButtons', 'rebuildingAll'):   # ワンクリックを受けるアプリがあるふり（聞くだけ。渡さない）
+        monkeypatch.setattr(serve.oneclick, 'handler_app', lambda: 'BSManager')
+    if state == 'rebuildingAll':   # 全部のセットの作り直しが長くかかるふり（撮って確かめる間は終わらない）
+        import time
+
+        def slow(body):
+            time.sleep(4)
+            raise serve.ApiError('internal')
+        monkeypatch.setitem(serve.API, 'recommend/rebuild-all', slow)
     if state == 'setupPlayer':
         fake_players(serve, monkeypatch, serve.SETTINGS.get('player_id'), 'とても長いプレイヤーの名前のテスト_' + 'ABCDEFGHIJ' * 4)
     if state == 'setupStats':
@@ -122,6 +282,23 @@ def setup_fakes(serve, state, monkeypatch):
     if state == 'setupFetch':
         monkeypatch.setattr(serve, 'REFRESHER', FakeRefresher(total=1000))
         monkeypatch.setattr(serve, 'last_run_at', lambda pid: None)
+    if state in ('ssPlayer', 'ssWizard'):
+        fake_ss_find(serve, monkeypatch)
+    if state in ('refreshBoth', 'refreshBl'):
+        monkeypatch.setattr(serve, 'REFRESHER', FakeRefresher(total=1000, ss_total=1000 if state == 'refreshBoth' else 0))
+    if state == 'ssWizardFetch':   # 取得の途中（BeatLeader と並べて取っている。ScoreSaber のデータはまだ無い扱い）
+        monkeypatch.setattr(serve, 'REFRESHER', FakeRefresher(total=1000, ss_total=1000))
+        monkeypatch.setattr(serve, 'ss_last_run_at', lambda pid: None)
+    if state == 'avatar':   # アバターの API のふり（作り物のデータにアバターは無い。中身はアプリのアイコンの PNG）
+        import base64, os
+        with open(os.path.join(serve.WEB_DIR, 'icons', 'app.png'), 'rb') as f:
+            url = 'data:image/png;base64,' + base64.b64encode(f.read()).decode('ascii')
+        monkeypatch.setitem(serve.API, 'home/avatar', lambda body: {'source': 'bl', 'avatar': url})
+    if state == 'ssIcons':   # 公式のアイコンの API のふり（他社のロゴはリポジトリに入れない。中身はアプリのアイコンの PNG）
+        import base64, os
+        with open(os.path.join(serve.WEB_DIR, 'icons', 'app.png'), 'rb') as f:
+            url = 'data:image/png;base64,' + base64.b64encode(f.read()).decode('ascii')
+        monkeypatch.setitem(serve.API, 'home/srcicons', lambda body: {'icons': {'bl': url, 'ss': url}})
     if state in ('updatePrompt', 'updateRun'):
         fake = FakeUpdater()
         fake.steps = 100000
@@ -140,6 +317,14 @@ def custom_cover(a):
 def add_diff_sets(a):
     """難しさ違いのセットを3つ（着実・標準・チャレンジング・5曲ずつ）作る。着実のセットが開く"""
     return a.serve._api_presets_difficulty_set({'copyFrom': 'p1', 'levels': ['steady', 'standard', 'challenge'], 'size': 5})['ids']
+
+
+def all_buttons(a):
+    """難しさ違いのセットを2つ（着実・チャレンジング）と、組でない長い名前のセットを作り、着実を開く（標準が無いので「難しさ違いのセットを作る」も出る。
+    ワンクリックを受けるアプリは setup_fakes）"""
+    ids = a.serve._api_presets_difficulty_set({'copyFrom': 'p1', 'levels': ['steady', 'challenge'], 'size': 5})['ids']
+    a.serve.SETTINGS.add_preset('とても長いセットの名前_ABCDEFGHIJKLMNOP', copy_from='p1')
+    a.serve.SETTINGS.update({'active_preset': ids[0]})
 
 
 def add_custom(a):
@@ -205,6 +390,15 @@ def add_presets(a):
     return pid
 
 
+def sim_groups(a):
+    """似ている人の計算の設定が違うセット: 長い名前のセット2つは p1 を写したまま（p1 と1つのまとまり）、ワンセイバーだけ
+    共通曲の最低数を変える（別のまとまり）。p1 が開く"""
+    s = a.serve.SETTINGS
+    s.add_preset('とても長いセットの名前_ABCDEFGHIJKLMNOP', copy_from='p1')
+    s.add_preset('もう1つ長いセットの名前_QRSTUVWXYZ', copy_from='p1')
+    s.update({'min_overlap': 6}, preset=s.add_preset('ワンセイバー', copy_from='p1'))
+
+
 def archive_presets(a):
     """セットを2つ足して（長い名前も）、1つは出力してから両方アーカイブする（p1 が開く）"""
     pid = add_presets(a)
@@ -233,8 +427,7 @@ def test_screen(ui, screen, width):
 def test_state(ui, screen, state, prep, width, tmp_path, monkeypatch):
     if state == 'bsdir':   # 自動で探す結果は作り物（このPCの本物に左右されない。共通コンテンツのつながり先の長い表示も確かめる）
         fake_installs(ui.serve, tmp_path, monkeypatch)
-    if state == 'manyPassed':
-        many_passed(ui.serve, monkeypatch)
+    many_fakes(ui.serve, screen, state, monkeypatch)
     setup_fakes(ui.serve, state, monkeypatch)
     ui.resize(width)
     ui.open(screen)
@@ -254,10 +447,12 @@ def test_screen_large_text(ui, screen, width, zoom):
     check(ui, f'{screen}_x145_{width}')
 
 
-LARGE_STATES = ('settings-mapsCard', 'recommend-fewSimilar', 'recommend-reason', 'recommend-manual', 'recommend-openAll','recommend-tried', 'recommend-pending', 'recommend-starRange', 'recommend-presets', 'recommend-addPreset', 'recommend-archiveDialog', 'recommend-bsdir', 'similar-pick', 'settings-presets',
-                'home-presets', 'home-manyPassed', 'home-sinceExport', 'recommend-tabDrag', 'recommend-diffSets', 'recommend-custom', 'recommend-diffDialog', 'settings-diffSets',
-                'recommend-rebuildDialog', 'recommend-coverCustom', 'settings-coverDialog', 'home-setupPlayer', 'home-setupFetch', 'home-setupReady', 'home-setupStats', 'home-statsPrivate', 'home-statsDialog', 'recommend-statsWarn',
-                'settings-updatePrompt', 'settings-reportDialog')
+LARGE_STATES = ('settings-mapsCard', 'settings-langPack', 'recommend-fewSimilar', 'recommend-reason', 'recommend-manual', 'recommend-openAll','recommend-tried', 'recommend-pending', 'recommend-starRange', 'recommend-presets', 'recommend-addPreset', 'recommend-archiveDialog', 'recommend-bsdir', 'similar-pick', 'similar-groups', 'settings-presets',
+                'home-presets', 'home-manyPassed', 'home-manyImproved', 'home-replays', 'recommend-replays', 'similar-replays', 'home-chgWidth', 'home-sinceExport', 'home-avatar', 'recommend-tabDrag', 'recommend-diffSets', 'recommend-custom', 'recommend-diffDialog', 'settings-diffSets',
+                'recommend-rebuildDialog', 'recommend-allButtons', 'recommend-rebuildingAll', 'recommend-coverCustom', 'settings-coverDialog', 'home-setupPlayer', 'home-setupFetch', 'home-setupReady', 'home-setupStats', 'home-statsPrivate', 'home-statsDialog', 'recommend-statsWarn',
+                'settings-updatePrompt', 'settings-reportDialog', 'recommend-ssSet', 'recommend-ssReason', 'recommend-ssNoPlayer',
+                'recommend-addPresetSs', 'recommend-diffDialogSs', 'settings-ssPlayer', 'settings-ssSet', 'similar-ssSet', 'home-ssHome',
+                'home-ssNoData', 'home-ssIcons', 'home-ssAsk', 'home-ssWizard', 'settings-ssWizard', 'home-ssWizardFetch', 'home-ssWizardReady', 'home-refreshBoth')
 
 
 @pytest.mark.parametrize('screen,state,prep', [s for s in STATES if f'{s[0]}-{s[1]}' in LARGE_STATES],
@@ -265,8 +460,7 @@ LARGE_STATES = ('settings-mapsCard', 'recommend-fewSimilar', 'recommend-reason',
 def test_state_large_text(ui, screen, state, prep, tmp_path, monkeypatch):
     if state == 'bsdir':
         fake_installs(ui.serve, tmp_path, monkeypatch)
-    if state == 'manyPassed':
-        many_passed(ui.serve, monkeypatch)
+    many_fakes(ui.serve, screen, state, monkeypatch)
     setup_fakes(ui.serve, state, monkeypatch)
     ui.serve.SETTINGS.update({'ui_scale': 145})
     ui.resize(960)
@@ -280,9 +474,10 @@ def test_names_are_text(ui):
     """API から来た名前（HTML のタグに見える物も）は文字のまま出て、要素にならない"""
     ui.open('home')
     assert ui.js("[...document.querySelectorAll('#main td.name')].some(e=>e.textContent.includes('<img src=x'))")
-    # 曲のカバー画像のほかの画像は、blnext の印のアイコン（スクリーンショット用。home.js の brand）だけ
-    assert ui.js("[...document.querySelectorAll('#main img:not(.songCover)')].map(i=>i.closest('.brandMark') ? i.getAttribute('src') : 'x')") == [
-        '/icons/app.svg'] * 2
+    # 曲のカバー画像のほかの画像は、blnext の印のアイコン（スクリーンショット用。home.js の brand とプロフィールのカードのロゴ）だけ
+    # （アバターは作り物のデータに無い。来た時は API の data: URL＝test_home_ui の test_profile_card_avatar）
+    assert ui.js("[...document.querySelectorAll('#main img:not(.songCover)')].map(i=>i.closest('.brandMark,.profBrand') ? i.getAttribute('src') : 'x')") == [
+        '/icons/app.svg'] * 3
     # 見えるまで読まない画像は、読む先が data-src にある
     assert ui.js("[...document.querySelectorAll('#main img.songCover')].every(i=>"
                  "/^[/]cover[/][0-9a-f]{40}[.]jpg$|^[/]icons[/]no-cover[.]svg$/.test("

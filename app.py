@@ -68,22 +68,25 @@ DEFAULT_PLAYERDATA = os.path.join(os.environ.get('USERPROFILE') or os.path.expan
 DOWNLOADS = os.path.join(os.environ.get('USERPROFILE') or os.path.expanduser('~'), 'Downloads')
 
 _DLG_TEXT = {
-    'ja': {'playdata': 'Beat Saber のプレイ記録', 'all': 'すべてのファイル', 'playlist': 'Beat Saber のプレイリスト'},
-    'en': {'playdata': 'Beat Saber play data', 'all': 'All files', 'playlist': 'Beat Saber playlist'},
+    'ja': {'playdata': 'Beat Saber のプレイ記録', 'all': 'すべてのファイル', 'playlist': 'Beat Saber のプレイリスト', 'langpack': 'blnext の言語パック'},
+    'en': {'playdata': 'Beat Saber play data', 'all': 'All files', 'playlist': 'Beat Saber playlist', 'langpack': 'blnext language pack'},
 }
 
 
-def _make_api(settings, webview, bs_offer=None, exporter=None):
+def _make_api(settings, webview, bs_offer=None, exporter=None, lang_of=None, lang_installer=None):
     """JS（window.pywebview.api）へ渡す窓口。フォルダ・ファイルの場所は、ここでネイティブのダイアログから選ばれた物だけが
     設定に入る（JS から場所を渡す口は作らない。出力先を JS から任意に指定させないため。docs/spec.md の「プレイリスト出力」）。
     bs_offer は serve.bs_offer（選んだフォルダの中に Beat Saber が複数あった時に候補として覚えさせる）。
     exporter は serve.export_for_file（「ファイルに保存」の中身を作る）。
+    lang_of は serve.name_lang（ダイアログの字の言語 'ja'・'en'）、lang_installer は serve.lang_install（選んだ言語パックを入れる）。
     main() の外に置いて、単体テストから偽物の webview を渡して呼べるようにしてある"""
     from core.fsutil import write_atomic
     from core.output import bsfind
 
     class Api:
         def _lang(self):
+            if lang_of is not None:
+                return 'ja' if lang_of() == 'ja' else 'en'
             return 'en' if settings.get('lang') == 'en' else 'ja'
 
         def pick_beat_saber_dir(self):
@@ -138,6 +141,28 @@ def _make_api(settings, webview, bs_offer=None, exporter=None):
                 return {'ok': False, 'error': 'write-failed', 'path': p}
             done(p)
             return {'ok': True, 'path': p}
+
+        def pick_lang_pack(self):
+            """言語パック（.json）をネイティブのダイアログで選び、中身を読んでインストールする（2026-12-13。画面から場所も中身も受け取らない＝
+            書く場所は core/langpack.py が言語の記号から決める）。答えは serve.lang_install の物（ok・code・name・訳した数・今の一覧）"""
+            from core import langpack
+            if lang_installer is None:
+                return {'ok': False, 'error': 'bad-request'}
+            tx = _DLG_TEXT[self._lang()]
+            kw = {'directory': DOWNLOADS} if os.path.isdir(DOWNLOADS) else {}
+            paths = webview.windows[0].create_file_dialog(
+                webview.FileDialog.OPEN, file_types=(tx['langpack'] + ' (*.json)', tx['all'] + ' (*.*)'), **kw)
+            if not paths:
+                return {'ok': False, 'error': 'cancelled'}
+            p = os.path.abspath(paths if isinstance(paths, str) else paths[0])
+            try:
+                if os.path.getsize(p) > langpack.MAX_FILE:
+                    return {'ok': False, 'error': 'too-big'}
+                with open(p, 'rb') as f:
+                    raw = f.read(langpack.MAX_FILE + 1)
+            except OSError:
+                return {'ok': False, 'error': 'unreadable'}
+            return lang_installer(os.path.basename(p), raw)
 
         def quit_app(self):
             """アプリを閉じる（更新の差し替え役を起動した後に画面が呼ぶ。core/app_update.py）。別のスレッドから閉じる（画面の呼び出しを待たせない）"""
@@ -226,7 +251,10 @@ def selftest(out_path):
                 page = r.read()
         finally:
             _stop_server(httpd)
-        res = {'ok': bool(st.get('ok')) and b'js/main.js' in page, 'version': st.get('version'), 'ssl': ssl.OPENSSL_VERSION}
+        # 同梱の英語の訳（web/lang/en.json）が読めて、英語の辞書が引ける（表示言語・core/langpack.py。設定は変えない）
+        en = serve.LANGS.dict_for('en')
+        res = {'ok': bool(st.get('ok')) and b'js/main.js' in page and en.get('nav.home') == 'Home', 'version': st.get('version'),
+               'ssl': ssl.OPENSSL_VERSION, 'langKeys': len(en)}
     except Exception as e:
         res = {'ok': False, 'error': '%s: %s' % (type(e).__name__, e)}
     with open(out_path, 'w', encoding='utf-8') as f:
@@ -267,7 +295,7 @@ def main():
     serve.start_warm()   # プレイリストの画面の推定を裏で先に作る（最初に開いた時に待たせない）
 
     import webview
-    api = _make_api(serve.SETTINGS, webview, serve.bs_offer, serve.export_for_file)
+    api = _make_api(serve.SETTINGS, webview, serve.bs_offer, serve.export_for_file, serve.name_lang, serve.lang_install)
     config_dir = os.path.join(data_root, 'config')
     try:
         screens = list(webview.screens)
