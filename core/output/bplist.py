@@ -29,19 +29,21 @@ SYNC_PREFIX = 'blnext://playlist/'
 
 
 def build(items, title, description, image=None, author='blnext', image_type='image/png', sync_id=None):
-    """選んだ曲（assemble の items）から .bplist の中身（dict）を作る。同じ曲の別難易度は1曲の difficulties にまとめる。
+    """選んだ曲（assemble の items）から .bplist の中身（dict）を作る。同じ曲の別難易度は1曲の difficulties にまとめる。難易度が空の曲
+    （難易度を決めない課題曲リスト）は difficulties の項目ごと入れない（難易度の指定の無いプレイリスト＝ゲームの中で選ぶ）。
     image は画像のバイト列（image_type は 'image/png' か 'image/jpeg'）、sync_id は syncURL の印（出力ファイル名）"""
     songs, by_hash = [], {}
     for c in items:
         h = (c.get('hash') or '').lower()
         if not re.fullmatch(r'[0-9a-f]{40}', h):
             continue
-        d = {'characteristic': c.get('mode') or 'Standard', 'name': _diff_name(c.get('difficulty') or '')}
+        ds = [{'characteristic': c.get('mode') or 'Standard', 'name': _diff_name(c['difficulty'])}] if c.get('difficulty') else []
         if h in by_hash:
-            if d not in by_hash[h]['difficulties']:
-                by_hash[h]['difficulties'].append(d)
+            for d in ds:
+                if d not in by_hash[h].setdefault('difficulties', []):
+                    by_hash[h]['difficulties'].append(d)
             continue
-        song = {'hash': h, 'songName': c.get('song') or '', 'levelAuthorName': c.get('mapper') or '', 'difficulties': [d]}
+        song = {'hash': h, 'songName': c.get('song') or '', 'levelAuthorName': c.get('mapper') or '', **({'difficulties': ds} if ds else {})}
         by_hash[h] = song
         songs.append(song)
     out = {'playlistTitle': title, 'playlistAuthor': author, 'playlistDescription': description}

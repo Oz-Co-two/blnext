@@ -9,11 +9,12 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT / 'tools'))
 from cdp import App, SCREENS, WIDTHS   # noqa: E402
 from fakereplays import fake_replays   # noqa: E402,F401（画面のテストが使う）
+from practicedata import drop_diffs   # noqa: E402
 
 OUT = ROOT / 'test-out'
 CHANGED_KEYS = ['playlist_size', 'played_ratio', 'neighbor_display', 'lang', 'modes', 'active_preset', 'ui_scale', 'star_min', 'star_max', 'stats_notice',
                 'fetch_song_details', 'playerdata_path', 'auto_refresh_hours', 'ss_player_id', 'source', 'home_source', 'ss_target_country_rank',
-                'home_improved_width']
+                'home_improved_width', 'play_volume']
 
 
 def many_passed(serve, monkeypatch, n_by=25, n_passed=9):
@@ -168,6 +169,14 @@ class FakeUpdater:
         return {}
 
 
+def remove_practice_covers(serve):
+    """課題曲リストの画像のファイル（config/covers/my-<番号>.…）を消す（リストは表ごと空にするので、ファイルだけ残る）"""
+    d = serve.SETTINGS.cover_dir
+    for n in (os.listdir(d) if os.path.isdir(d) else []):
+        if n.startswith('my-'):
+            os.remove(os.path.join(d, n))
+
+
 @pytest.fixture(scope='session')
 def app():
     a = App(width=1280, height=900, js_coverage=os.environ.get('BLN_JS_COVERAGE') == '1')
@@ -209,6 +218,8 @@ def ui(app):
     s.STORE.set_meta('ss_setup_pending', None)     # ScoreSaber の準備の途中でない
     s.SETTINGS.rename_preset('p1', 'スタンダード')
     s.SETTINGS.set_cover('p1', None, 'png')
+    remove_practice_covers(s)
+    drop_diffs(s)
     with open(s.SETTINGS.path, 'w', encoding='utf-8') as f:   # 上で戻しきれない項目も、始めた時の設定ファイルのとおりに
         f.write(app.base_settings)
     with s.STORE.tx():
@@ -217,6 +228,8 @@ def ui(app):
         s.STORE.conn.execute('DELETE FROM exports WHERE rowid>?', (app.base_rows['export'],))
         for t in ('recommendation_items', 'reviews', 'recommendation_runs'):
             s.STORE.conn.execute('DELETE FROM %s WHERE run_id>?' % t, (app.base_rows['run'],))
+        for t in ('practice_lists', 'practice_songs', 'practice_current', 'practice_exports', 'practice_scores', 'beatsaver_maps'):   # 課題曲リスト（作り物のデータには無い）
+            s.STORE.conn.execute('DELETE FROM %s' % t)
     sst = s._ss_if_any()   # ScoreSaber の DB（作り物のデータが作ってある）のセットごとの物も消す（作った時は何も無い）
     if sst is not None:
         with sst.tx():

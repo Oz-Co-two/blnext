@@ -235,6 +235,12 @@ def scores_page(c, pid, page, sort='date'):
 def my_score(c, pid, h, mode, difficulty):
     """1曲（ハッシュ・モード・難易度の名前）の、その人の自己ベストのスコアの ID。スコアか譜面が無ければ None（ランクかどうかに関係なく返る。
     手元に無い曲＝ScoreSaber だけでランクの曲のリプレイのページを開くため）。想定外の形は NetError bad-json"""
+    got = _score(c, pid, h, mode, difficulty)
+    return got[0] if got else None
+
+
+def _score(c, pid, h, mode, difficulty):
+    """1曲のその人の自己ベスト → (スコアの ID, 応答)。スコアか譜面が無ければ（404）None"""
     path = '/score/' + '/'.join(quote(str(x), safe='') for x in (pid, h, difficulty, mode))
     try:
         res = c.get(path)
@@ -245,7 +251,22 @@ def my_score(c, pid, h, mode, difficulty):
     sid = score_id_of(res)
     if sid is None:
         raise NetError('bad-json', 'score of %s' % path)
-    return sid
+    return sid, res
+
+
+def my_record(c, pid, h, mode, difficulty):
+    """1曲の自己ベストの記録（practice_scores の形）。課題曲リストのランク外の曲に使う（ランク外でも返る。2026-12-16 に確かめた）。スコアか譜面が
+    無ければ None。日時は秒で、文字で来ることもある。統計が非公開の人は lastTryTime・playCount が 0 で返るので、値なしにする"""
+    got = _score(c, pid, h, mode, difficulty)
+    if got is None:
+        return None
+    sid, s = got
+    acc = _f(s.get('accuracy'))
+    if acc is None:
+        raise NetError('bad-json', 'score %d without accuracy' % sid)
+    return {'score_id': sid, 'acc': acc, 'timeset': _i(s.get('timeset')) or _i(s.get('timepost')) or None, 'last_try_time': _i(s.get('lastTryTime')) or None,
+            'play_count': _i(s.get('playCount')) or None, 'modifiers': _s(s.get('modifiers')), 'full_combo': 1 if s.get('fullCombo') is True else 0,
+            'missed_notes': _i(s.get('missedNotes')), 'bad_cuts': _i(s.get('badCuts'))}
 
 
 def accgraph(c, pid):

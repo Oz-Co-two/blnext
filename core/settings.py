@@ -139,6 +139,8 @@ SPEC = {
     # つまみで決めて覚える（設定画面には出さない）。窓が狭くて入らない時は入る幅まで縮める（home.js の chgWidth。2026-12-13 の利用者の要望
     # 「点数を獲得した曲の一覧の横幅を、アプリ全体の横幅とは別に調整して固定できるように」）。zero: 0 も範囲の外として扱わない
     'home_improved_width':  {'default': 0, 'kind': 'int', 'min': 320, 'max': 800, 'zero': True},
+    # 曲の音を鳴らす時の音の大きさ（%。下の操作の帯のつまみで変えて覚える。設定画面には出さない。web/js/player.js。v2.1.0）。初めは控えめ
+    'play_volume':          {'default': 30, 'kind': 'int', 'min': 0, 'max': 100},
 }
 DIALOG_ONLY = {'beat_saber_dir', 'playerdata_path'}
 # 表示言語を選べるようにする前の版の設定ファイル（lang が無い）の言語。その人たちは日本語の画面のまま（OS の言語で変えない）
@@ -559,6 +561,26 @@ class Settings:
             _check_star_range(ok, merged)
             self._write(raw, presets)
             return merged
+
+    def move_star_ranges(self, changes):
+        """★の目盛りが変わった時（ScoreSaber の枠の切り替え。serve.py の ss_realm_followup）に、★の範囲を新しい目盛りに置き換える。changes は
+        {セットの id: ((前の下限, 上限), (新しい下限, 上限))}。今の範囲が「前の」と同じセットだけを変える（その後に利用者が変えたセット・もう置き換えた
+        セットはそのまま＝何度呼んでも1回だけ効く）。アーカイブしたセットも変える。無いセットは飛ばす"""
+        with self._lock:
+            raw = self._read_raw()
+            presets = _presets_of(raw)
+            moved = False
+            for pid, (old, new) in changes.items():
+                p = self._find(presets, pid)
+                v = self._merged(raw, p) if p else None
+                if v is None or (v['star_min'], v['star_max']) != tuple(old):
+                    continue
+                ok = {k: check(k, x) for k, x in zip(('star_min', 'star_max'), new)}
+                _check_star_range(ok, {**v, **ok})
+                p['values'].update(ok)
+                moved = True
+            if moved:
+                self._write(raw, presets)
 
     def reset(self, keys, preset=None):
         """keys の項目を初期値に戻す（ファイルから消す）。セットの項目は preset のセットだけ（クールダウンの項目は、そのセットが組に

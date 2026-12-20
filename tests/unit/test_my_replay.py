@@ -77,7 +77,7 @@ def test_song_ranked_only_on_one_side_is_asked(env):
     assert env.mr.page('ss', '9001', 'bl')[0] == 'https://replay.beatleader.com/?scoreId=777'
     add(env.st, 'LB003', _hash('LB003'), 3, env.bl.self_id)
     assert env.mr.find('bl', 'LB003', 'ss') == ('ok', 50030, True)
-    assert env.fss.calls == [('/api/v2/players/%s/scores/hash/%s/SoloStandard/9' % (env.fss.self_id, _hash('LB003')), {})]
+    assert env.fss.calls == [('/api/v2/players/%s/scores/hash/%s/SoloStandard/9' % (env.fss.self_id, _hash('LB003')), {'realmId': '1'})]   # 全部のプレイが入る枠
     assert env.mr.page('bl', 'LB003', 'ss')[0] == 'https://watch.scoresaber.com/?scoreId=50030'
 
 

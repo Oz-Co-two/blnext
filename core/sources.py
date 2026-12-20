@@ -5,19 +5,24 @@
 #  - プレイヤーは BeatLeader が player_id、ScoreSaber が ss_player_id（どちらも全部のセットで共通）
 #  - 「今後出さない」は曲（hash・モード・難易度）で両方に効かせる（never_keys）。印はその曲を出した方の DB の user_marks に残す
 #  - クールダウンは両方の遊んだ日を合わせて数える（core/estimate/assemble.py の read_other_plays）
+import functools, re
+
 BL, SS = 'bl', 'ss'
 SOURCES = (BL, SS)
 DB_FILES = {BL: 'blnext.db', SS: 'blnext-ss.db'}
 PLAYER_KEYS = {BL: 'player_id', SS: 'ss_player_id'}
+# 課題曲リスト（core/practice.py）。データの取り先ではない（SOURCES に入れない）が、ゲームの中の名前の印は取り先と同じ口で付ける
+MY = 'my'
 # ゲームの中のプレイリスト名の頭に付ける印（2026-12-09 に利用者が決めた。書き出す時に必ず付ける＝game_title）
-MARKS = {BL: '[BL]', SS: '[SS]'}
+MARKS = {BL: '[BL]', SS: '[SS]', MY: '[MY]'}
 
 
 def game_title(title, source):
     """ゲームの中のプレイリスト名（書き込む・ワンクリック・ファイルに保存・全部のセットを渡す、のどれも同じ）。頭に取り先の印
-    （[BL] / [SS]）を必ず付ける。利用者が頭に同じ印を書いていても二重にしない（大文字・小文字と印の後ろの空白は問わない）。
+    （[BL] / [SS]。課題曲リストは source に MY を渡して [MY]）を必ず付ける。利用者が頭に同じ印を書いていても二重にしない
+    （大文字・小文字と印の後ろの空白は問わない）。
     画面に出す「ゲームの中の名前」もこれで作る（設定画面の名前の欄の近く・プレイリストの画面のまとめ）"""
-    mark = MARKS[source if source in SOURCES else BL]
+    mark = MARKS.get(source) or MARKS[BL]
     t = (title or '').strip()
     if t[:len(mark)].upper() == mark:
         t = t[len(mark):].lstrip()
@@ -43,6 +48,35 @@ def other_of(source):
 def other_player_key(source):
     """その取り先では使わない方のプレイヤーの項目（保存したリストの設定の比べ方で外す）"""
     return PLAYER_KEYS[other_of(source)]
+
+
+# 難易度の名前（易しい順）とモードの名前。DB・API・ゲームのプレイリストで大文字小文字が違うことがあるので、外から来た物はここでそろえる
+DIFFICULTIES = ('Easy', 'Normal', 'Hard', 'Expert', 'ExpertPlus')
+MODES = ('Standard', 'OneSaber', 'NoArrows', '90Degree', '360Degree', 'Lightshow', 'Lawless', 'Legacy')
+HASH = re.compile(r'[0-9a-f]{40}')
+_DIFFS = {d.lower(): d for d in DIFFICULTIES}
+_MODES = {m.lower(): m for m in MODES}
+_MODE = re.compile(r'[A-Za-z0-9_-]{1,40}')
+
+
+def difficulty_of(v):
+    """外から来た難易度の名前（'expertPlus'・'Expert+' など）→ DB の名前。知らなければ None"""
+    return _DIFFS.get(v.strip().lower().replace('+', 'plus')) if isinstance(v, str) else None
+
+
+def mode_of(v):
+    """外から来たモードの名前 → DB の名前（知らない名前は、英数字だけの短い物ならそのまま）。形が違えば None"""
+    if not isinstance(v, str):
+        return None
+    v = v.strip()
+    return _MODES.get(v.lower()) or (v if _MODE.fullmatch(v) else None)
+
+
+@functools.lru_cache(maxsize=256)   # 課題曲リストの500曲の難易度を並べるたびに呼ぶ（モードと難易度の組は数十しかない）
+def diff_order(key):
+    """1曲の中の難易度の並べ方 (モード, 難易度): 両手が先・同じモードの中は難しい順"""
+    mode, diff = key
+    return (MODES.index(mode) if mode in MODES else len(MODES), mode, -DIFFICULTIES.index(diff) if diff in DIFFICULTIES else 0)
 
 
 def song_key(hash_, mode, difficulty):

@@ -5,8 +5,9 @@
 #   container: 1 formatVersion(=3) 2 scrapeEndedTimeUnix 3 songHashes(20バイト×曲数・songs と同じ順) 4 songs(繰り返し)
 #   song: 4 uploadTimeUnix 6 songDurationSeconds 11 difficulties(繰り返し) 13 rankedStates（ビット。1＝ScoreSaber・2＝BeatLeader のランク）
 #   difficulty: 1 characteristic 2 difficulty 4 ScoreSaber の★×100 5 BeatLeader の★×100 6 NJS×100 7 爆弾 8 ノーツ 9 壁
-# ScoreSaber のランク譜面（2026-12-09。ScoreSaber 対応）も同じ読み方で、★と譜面の特徴（ScoreSaber の API の譜面の一覧に無い
-# ノーツ数・NJS・爆弾・壁・曲の長さ・アップロード日）を取り出す（parse_all。core/fetch/ss_refresh.py）
+# ScoreSaber のランク譜面（2026-12-09。ScoreSaber 対応）も同じ読み方で、どの譜面がランクか・★と譜面の特徴（ScoreSaber の API の譜面の一覧に無い
+# ノーツ数・NJS・爆弾・壁・曲の長さ・アップロード日）を取り出す（parse_all。core/fetch/ss_refresh.py）。**ScoreSaber の★は PPv3 の前の枠の物**なので
+# （2026-12-20 に確かめた）、アプリは使わない（どの譜面がランクかだけを見る）
 # 安全のための約束（NLM の song_details.py と同じ）: 取得先の URL はここに固定で、引数では受け取らない。大きさの上限を守る。ネットから来たデータは信用しない
 # （読み取りは範囲を確かめ、壊れていれば Unavailable。中身をコードとして扱わない）。ファイルは残さない（ETag だけ覚える）
 import hashlib
@@ -189,14 +190,6 @@ def changes(ranked, rows):
     out += sorted(k for k in mine if k not in ranked)
     out += sorted(k for k in ranked if k in mine and abs(ranked[k] - (mine[k] or 0)) > STARS_TOLERANCE)
     return out
-
-
-def diff_items(ranked, rows):
-    """changes と同じ違いを、種類と全曲データの★を付けて返す: [種類, ハッシュ, モード, 難易度, 全曲データの★（無ければ None）] の並び。
-    種類は new＝全曲データにだけある・gone＝手元にだけある・stars＝★が違う。ScoreSaber の取得が「前に取った時から変わった曲」を知るために
-    並びのまま覚える（ss_refresh.py）。種類と★も比べるので、いつも残る違いの★がまた変わった時・ランクから外れた時も分かる"""
-    mine = {((r['hash'] or '').lower(), r['mode'], r['difficulty']) for r in rows}
-    return [['gone' if k not in ranked else 'stars' if k in mine else 'new', *k, ranked.get(k)] for k in changes(ranked, rows)]
 
 
 def signature(diff):

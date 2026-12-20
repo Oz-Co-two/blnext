@@ -64,7 +64,7 @@ const LABELS = {
 const DESCS = {
   player_id: 'プレイリストを作る BeatLeader のプレイヤー。名前で探して選ぶと、国も合わせて設定し、すぐ取得を始めます。',
   ss_player_id: 'ScoreSaber のプレイリストも作る時の、ScoreSaber のプレイヤー。選ぶと、上の「更新」で BeatLeader と一緒に ScoreSaber からもデータを取ります（選んだ時もすぐ取得を始めます）。その後、セットごとの「データの取り先」で ScoreSaber を選んだセットが、ScoreSaber のデータでリストを作ります。「外す」と ScoreSaber は使いません（取ったデータは残ります）。',
-  source: 'このセットのリストを、どちらのランキングのデータで作るか。ScoreSaber は、上の「ScoreSaber のプレイヤー」を選ぶと使えます。★の目盛りが違う（同じ譜面で BeatLeader の★は ScoreSaber の約 1.15 倍）ので、切り替えると★の範囲を切り替えた先のデータで入れ直します。ゲームの中のプレイリスト名の頭には [BL]・[SS] の印が付きます。',
+  source: 'このセットのリストを、どちらのランキングのデータで作るか。ScoreSaber は、上の「ScoreSaber のプレイヤー」を選ぶと使えます。★の目盛りが違う（同じ譜面でも★の数字が違います）ので、切り替えると★の範囲を切り替えた先のデータで入れ直します。ゲームの中のプレイリスト名の頭には [BL]・[SS] の印が付きます。',
   country: '国内順位と比較対象を数える国（2文字の国コード。日本は jp）。プレイヤーを選ぶと自動で合わせます。',
   target_country_rank: 'ホームの「目標まで」に出す順位。取得の時、この順位の人がいるページも取ります。小さく（上の順位に）するほど、目標までの PP の差は大きくなります。',
   ss_target_country_rank: 'ホームを ScoreSaber の表示にした時の「目標まで」に出す順位（BeatLeader の表示は上の「目標の国内順位」）。ScoreSaber の取得の時、この順位の人がいるページも取ります。小さく（上の順位に）するほど、目標までの PP の差は大きくなります。ScoreSaber のプレイヤーを選ぶと、その人の今の順位から自動で入れます。',
@@ -284,7 +284,7 @@ function mapsCard(){
       h('div', {class: 'row', dataset: {key: 'maps_refetch'}},
         h('div', {class: 'what'}, h('span', {class: 'lbl'}, t('set.maps.label', 'BeatLeader から全曲データを更新')),
           h('div', {class: 'desc'}, t('set.maps.desc', 'ランク譜面の情報（★・レーティングなど）を、BeatLeader のサーバーから全部取り直します。')),
-          P.ss ? h('div', {class: 'desc mapsSs'}, t('set.maps.ss', 'ScoreSaber のランク譜面は、このボタンでは取り直しません（「更新」の時に、BeatLeader と同じように全曲データで変化を確かめて、変わった時だけ取り直します）。')) : null,
+          P.ss ? h('div', {class: 'desc mapsSs'}, t('set.maps.ss', 'ScoreSaber のランク譜面は、このボタンでは取り直しません（「更新」の時に、1日1回、全曲データと ScoreSaber で変化を確かめて、変わった時だけ取り直します）。')) : null,
           h('div', {class: 'warn small mapsWarn'}, t('set.maps.warn', 'BeatLeader のサーバーに負担がかかるので、ふだんは押さないでください。アプリが毎日、公開の全曲データ（kinsi55 さんの BeatSaberScrappedData）で変化を確かめ、変わった時だけ自動で取り直します。新しいランク譜面が出てこない、★がおかしいなど、困った時に1回だけ押してください。続けて何度も押さないでください。')),
           h('div', {class: 'desc mapsWhen'}, t('set.maps.last', '最後に BeatLeader から取得: '), h('span', {class: 'when'}, when(m.fetchedAt)),
             t('set.maps.checked', ' ／ 最後に変化を確かめた時: '), h('span', {class: 'when'}, when(m.checkedAt)),

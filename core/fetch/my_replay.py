@@ -2,7 +2,9 @@
 # 「自分のリプレイのページ」）。JD を読む core/fetch/replay.py（リプレイのファイルの頭）とは別の物。
 #  - 曲は取り先をまたぐ鍵（sources.song_key＝hash・モード・難易度）で結び付ける。手元の DB にあるのはランクの譜面の自分のスコアだけなので、
 #    片方だけでランクの曲は、もう片方の API に1曲だけ聞く（beatleader.my_score・scoresaber.my_score）
-#  - BeatLeader: 手元にスコアの ID があれば聞かない
+#  - BeatLeader: 手元にスコアの ID があれば聞かない（ランク外の曲は、課題曲リストの記録 practice_scores にあればそれを使う）
+#  - 課題曲リストの曲は、手元に譜面が無い（ランク外の）ことがあるので、譜面の ID でなく曲の鍵で聞く（find_any・page_any。難易度を決めない曲は、
+#    調べる難易度の並び＝Practice.replay_keys）
 #  - ScoreSaber: 古いスコアのリプレイは残っていない物が多く、後から消えることもあるので、いつも聞く（DB には残さない）
 #  - 答えはメモリにためる。取得でデータが変わった・プレイヤーを替えた時に捨てる（_mark）。確かめられなかった答えはためない
 #  - 通信は取得（Refresher）とは別の口（http.py の quick。やり直さない・短い時間切れ）で、取得の最中でも使える
@@ -34,8 +36,12 @@ class MyReplays:
 
     def find(self, source, lid, to):
         """source の DB の譜面 lid の曲の、取り先 to での自分のリプレイ → Found。譜面が無い・to のプレイヤーを選んでいない時は ValueError"""
-        key, pid = self._song(source, lid), self._player(to)
-        mine = self._local(to, key, pid, lid if to == source else None)
+        return self.find_song(self._song(source, lid), to, lid if to == source else None)
+
+    def find_song(self, key, to, lid=None):
+        """曲の鍵 key の、取り先 to での自分のリプレイ → Found。lid は to の譜面の ID（分かる時。同じ曲の譜面が2つ以上ある時に選ぶため）"""
+        pid = self._player(to)
+        mine = self._local(to, key, pid, lid)
         if mine and to == sources.BL:
             return Found('ok', mine, True)
         stamp = self._fresh()
@@ -55,14 +61,40 @@ class MyReplays:
 
     def page(self, source, lid, to):
         """開くページの URL（Found と一緒に返す。開ける物が無ければ URL は None）。ためた答えか手元のスコアの ID があれば、もう聞かない"""
-        key, pid = self._song(source, lid), self._player(to)
+        return self.page_song(self._song(source, lid), to, lid if to == source else None)
+
+    def page_song(self, key, to, lid=None):
+        pid = self._player(to)
         self._fresh()
         with self._lock:
             got = self._seen.get((to, key))
         if got is None:
-            mine = self._local(to, key, pid, lid if to == source else None)
-            got = Found('ok', mine, False) if mine else self.find(source, lid, to)
+            mine = self._local(to, key, pid, lid)
+            got = Found('ok', mine, False) if mine else self.find_song(key, to, lid)
         return (PAGES[to](got.score_id) if got.state == 'ok' else None), got
+
+    def find_any(self, keys, to):
+        """曲の鍵の並び（難易度を決めない課題曲の、調べる難易度。前から順に）の中で、見られる自分のリプレイ → Found。見られる物があればそこまで。確かめられ
+        なければ、残りは調べない（通信の失敗を難易度の数だけ待たない）。どれも無ければ none（スコアだけある物があれば gone）"""
+        self._player(to)
+        out = Found('none', None, True)
+        for key in keys:
+            got = self.find_song(key, to)
+            if got.state == 'ok' or got.state == 'unknown':
+                return got
+            out = got if got.state == 'gone' else out
+        return out
+
+    def page_any(self, keys, to):
+        """page_song を、見られる物が見つかるまで前から順に"""
+        self._player(to)
+        out = None, Found('none', None, True)
+        for key in keys:
+            url, got = self.page_song(key, to)
+            if url or got.state == 'unknown':
+                return url, got
+            out = (url, got) if got.state == 'gone' else out
+        return out
 
     # ---- 中身 ----
     def _player(self, to):
@@ -86,11 +118,12 @@ class MyReplays:
         ids = sources.same_song_ids(st, key) if key[0] else []   # hash の分からない譜面どうしを同じ曲にしない
         if lid is not None and lid not in ids:
             ids.append(lid)
-        if not ids:
-            return None
         rows = st.q('SELECT leaderboard_id, score_id, timeset FROM scores WHERE player_id=? AND score_id>0 AND leaderboard_id IN (%s)'
-                    % ','.join('?' * len(ids)), (pid, *ids))
-        best = max(rows, key=lambda r: (r['leaderboard_id'] == lid, r['timeset'] or 0), default=None)
+                    % ','.join('?' * len(ids)), (pid, *ids)) if ids else []
+        if to == sources.BL:   # 課題曲リストのランク外の曲（取得の時に聞いた記録）
+            rows += st.q('SELECT NULL AS leaderboard_id, score_id, timeset FROM practice_scores WHERE player_id=? AND hash=? AND mode=? AND difficulty=? '
+                         'AND score_id>0', (pid, *key))
+        best = max(rows, key=lambda r: (lid is not None and r['leaderboard_id'] == lid, r['timeset'] or 0), default=None)
         return best['score_id'] if best else None
 
     def _ask(self, to, key, pid):
@@ -110,12 +143,13 @@ class MyReplays:
         return Found('ok' if got[1] else 'gone', got[0], True)
 
     def _mark(self):
-        """データの印: 両方のプレイヤーと、両方の DB の取得の時刻（estimate/engine.py の印と同じ考え）"""
+        """データの印: 両方のプレイヤーと、両方の DB の取得の時刻（estimate/engine.py の印と同じ考え）・ランク外の曲の記録を聞いた時刻"""
         v = self.settings().values()
         out = [sources.player_of(v, s) for s in sources.SOURCES]
         for s in sources.SOURCES:
             st = self.stores[s]()
             out += [st.meta(k) if st is not None else None for k in ('last_run_at', 'self_scores_synced_at')]
+        out.append(self.stores[sources.BL]().q1('SELECT MAX(checked_at) AS t FROM practice_scores')['t'])
         return tuple(out)
 
     def _fresh(self):

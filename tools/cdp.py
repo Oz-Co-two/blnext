@@ -221,7 +221,7 @@ const txt=e=>(e.innerText||e.value||'').trim().replace(/\s+/g,' ').slice(0,40);
 const add=(kind,e,extra)=>out.push({kind,where:name(e),text:(extra||txt(e))});
 const W=document.documentElement.clientWidth;
 if(document.documentElement.scrollWidth>W+1) out.push({kind:'page',where:'html',text:'scrollWidth '+document.documentElement.scrollWidth+' > '+W});
-const roots=[...document.querySelectorAll('#topbar,#strip,#main,.modal')].filter(vis);
+const roots=[...document.querySelectorAll('#topbar,#strip,#main,#player,.modal')].filter(vis);
 // 本文・小さな画面そのものが横にはみ出す（横のスクロールバーが出る）
 for(const root of roots) if(root.scrollWidth>root.clientWidth+1) add('page',root,'scrollWidth '+root.scrollWidth+' > '+root.clientWidth);
 // 小さな画面がウィンドウの上下からはみ出す（中でスクロールしないので、見出しやボタンに届かない。文字を大きくした時に起きた）
@@ -231,12 +231,12 @@ for(const m of document.querySelectorAll('.modal')){ if(!vis(m)) continue; const
 // （見えている分はその親の中にあり、親のほうを確かめる）。#main は縦のスクロールのために overflow:auto なので、枠より外の親は
 // 見ない（2026-10-16 まで #main を見てしまい、本文の中のはみ出しを全部見逃していた）
 const scrolls=(e,box)=>{ for(let p=e.parentElement;p&&p!==box;p=p.parentElement){ const o=getComputedStyle(p).overflowX; if(o!=='visible') return true; } return false; };
-for(const box of document.querySelectorAll('.card,.tile,.modal,.bsItem,.recRow,.result')){
+for(const box of document.querySelectorAll('.card,.tile,.modal,.bsItem,.recRow,.result,#player')){
   if(!vis(box)) continue; const b=box.getBoundingClientRect();
   for(const e of box.querySelectorAll('*')){
     if(!vis(e)||e.closest('svg')&&e.tagName.toLowerCase()!=='svg') continue;
     const r=e.getBoundingClientRect();
-    if((r.right>b.right+1||r.left<b.left-1)&&!scrolls(e,box)&&e.closest('.card,.tile,.modal,.bsItem,.recRow,.result')===box){ add('out',e); }
+    if((r.right>b.right+1||r.left<b.left-1)&&!scrolls(e,box)&&e.closest('.card,.tile,.modal,.bsItem,.recRow,.result,#player')===box){ add('out',e); }
   }
 }
 for(const root of roots) for(const e of root.querySelectorAll('*')){
@@ -301,6 +301,7 @@ class App:
             self.info = fixture_data.build(self.data_dir, tricky=self.tricky)
         os.environ["BLN_DATA_DIR"] = self.data_dir
         os.environ["BLN_NO_NET"] = "1"
+        os.environ["BLN_PLAYER_DATA"] = os.path.join(self.data_dir, "PlayerData.dat")   # ゲームのお気に入り（作り物。初めは無い）。本物は読まない
         os.environ["BLN_OS_LANG"] = "ja"   # 表示言語の「自動」は日本語（英語を見る時は設定 lang を en に）
         os.environ.pop("BLN_LANG", None)
         sys.path.insert(0, str(ROOT))

@@ -54,7 +54,7 @@ def test_same_as_group_and_single_rebuilds(server, data):
     # 応答は開いているセット（送ったセット）の recommend と同じ形
     assert r['hasData'] and r['preset'] == b and ids(r['items']) == want[b] and r['pending'] is None and not r['manualOrder']
     rec = call(server, 'recommend', {'preset': b})
-    assert {k: v for k, v in r.items() if k not in ('groups', 'single', 'failed')} == rec
+    assert {k: v for k, v in r.items() if k not in ('groups', 'single', 'practice', 'failed')} == rec
 
 
 def test_no_group_and_single_set(server, data):

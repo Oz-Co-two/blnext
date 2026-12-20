@@ -145,6 +145,51 @@ MIGRATIONS = [
     ALTER TABLE leaderboards ADD COLUMN slider_percentage REAL;
     ALTER TABLE leaderboards ADD COLUMN note_span REAL;
     """,
+    # 8: 課題曲リスト（v2.1.0。core/practice.py・docs/開発メモ/課題曲リスト.md）。使うのは BeatLeader の DB だけ（ScoreSaber の DB にも同じ表は
+    #    できるが空のまま）。点を取るためのセット（設定ファイルの presets）とは別の物で、ほかの表とは結び付けない。
+    #    practice_lists: リスト。番号は使い回さない（AUTOINCREMENT）。title はゲームの中の名前（頭の印なし。NULL ならリストの名前）。
+    #      one_diff は「今回のプレイリストに同じ曲は1つの難易度だけ」
+    #    practice_songs: 集めた曲。鍵は hash（小文字）・モード・難易度（sources.song_key。取り先をまたぐ。ランク外の曲も入る形）。番号の順＝入れた順
+    #    practice_current: 今回のプレイリスト（作った時のまま。中身は JSON＝practice.py の _rebuild）
+    #    practice_exports: 出力の記録（今までのセットの exports・振り返りとは混ぜない。中身はその時の曲と自己ベストの JSON）
+    #    practice_scores: ランク外の曲の自分の記録（取得の最後に BeatLeader に1曲ずつ聞いた物。ランクの曲の scores・attempts には混ぜない）。
+    #      聞いたがスコアが無かった曲は、checked_at だけが入った行
+    #    beatsaver_maps: BeatSaver に聞いた曲の情報（core/fetch/beatsaver.py）。payload が NULL は「BeatSaver に無かった」
+    """
+    CREATE TABLE practice_lists(
+      list_id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, title TEXT, size INTEGER NOT NULL, pick TEXT NOT NULL,
+      filename TEXT NOT NULL, position INTEGER NOT NULL, archived_at INTEGER, created_at INTEGER, one_diff INTEGER NOT NULL DEFAULT 1);
+    CREATE TABLE practice_songs(
+      song_id INTEGER PRIMARY KEY AUTOINCREMENT, list_id INTEGER NOT NULL, hash TEXT NOT NULL, mode TEXT NOT NULL, difficulty TEXT NOT NULL,
+      song_name TEXT, mapper TEXT, duration INTEGER, notes INTEGER, nps REAL, njs REAL, bpm REAL,
+      added_at INTEGER, added_from TEXT, always INTEGER NOT NULL DEFAULT 0, skipped_at INTEGER,
+      UNIQUE(list_id, hash, mode, difficulty));
+    CREATE TABLE practice_current(
+      list_id INTEGER PRIMARY KEY, made_at INTEGER, payload TEXT);
+    CREATE TABLE practice_exports(
+      export_id INTEGER PRIMARY KEY AUTOINCREMENT, list_id INTEGER NOT NULL, exported_at INTEGER, method TEXT, path TEXT, payload TEXT);
+    CREATE TABLE practice_scores(
+      player_id TEXT NOT NULL, hash TEXT NOT NULL, mode TEXT NOT NULL, difficulty TEXT NOT NULL, score_id INTEGER, acc REAL, timeset INTEGER,
+      last_try_time INTEGER, play_count INTEGER, modifiers TEXT, full_combo INTEGER, missed_notes INTEGER, bad_cuts INTEGER, checked_at INTEGER,
+      PRIMARY KEY(player_id, hash, mode, difficulty));
+    CREATE TABLE beatsaver_maps(
+      hash TEXT PRIMARY KEY, fetched_at INTEGER, payload TEXT);
+    """,
+    # 9: 課題曲リストのプレイリストの画像（config/covers/ の中のファイル名。NULL ならアプリのアイコン。core/practice.py の set_cover）
+    """
+    ALTER TABLE practice_lists ADD COLUMN cover TEXT;
+    """,
+    # 10: 課題曲リストの「難易度」（core/practice.py の DIFFS）: song＝決めない（曲だけ。practice_songs の mode・difficulty は空）・one＝1曲に1つ・
+    #     all＝同じ曲の違う難易度も。今あるリストも song になる（one_diff を自分でオフにしたリストだけ all）。one_diff はもう使わない
+    """
+    ALTER TABLE practice_lists ADD COLUMN diffs TEXT NOT NULL DEFAULT 'song';
+    UPDATE practice_lists SET diffs='all' WHERE one_diff=0;
+    """,
+    # 11: 譜面ごとの PP の曲線（ScoreSaber の PPv3。決まった精度の節の倍率の並びの JSON＝core/estimate/sspp.py の thin。NULL は取っていない・
+    #     '[]' は無い譜面。★が変わったら消す。core/fetch/ss_refresh.py の _fetch_curves）。BeatLeader の DB では空のまま
+    """
+    ALTER TABLE leaderboards ADD COLUMN pp_curve TEXT;
+    """,
 ]
 
 

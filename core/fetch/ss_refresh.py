@@ -3,39 +3,87 @@
 # ScoreSaber で失敗しても BeatLeader の結果は残す（Refresher が警告 ss にする）。保存は ScoreSaber の DB（data/blnext-ss.db。表の形は同じ）だけ。
 # 流れは BeatLeader と同じ順: 自分 → 国内ランキング（自分の上下のページ）→ 順位の推移 → ランク譜面（全曲データで変化を確かめ、変わった時だけ）
 #   → 自分のスコア → 振り返り（review.update）→ 新しいランク譜面の比較対象のスコア（_fill_new_maps）→ 比較対象のスコア
-#   （BeatLeader と同じ model.pick_pool・同じ範囲と人数の設定）
+#   （BeatLeader と同じ model.pick_pool・同じ範囲と人数の設定）→ 譜面ごとの PP の曲線（_fetch_curves）
+#  - 枠（realm）: ScoreSaber は★・PP・順位を枠ごとに持ち、見るのは PPv3（scoresaber.REALM）だけ。前の枠のデータがある DB は、最初の取得で
+#    1回だけ入れ替える（old_realm・_switch。2026-12-20 に利用者と決めた。それからの取得で全部取り直す）。前の枠の値と PPv3 の値を、足し引きも
+#    比べもしない。★の範囲とリストの入れ直しは、取得が終わった後に serve.py（ss_realm_followup）
 #  - 1人分・1段階ごとに保存する（途中でやめても残る）。取得の回は ScoreSaber の DB の player_snapshots.run_at（BeatLeader とは別に数える）
 #  - ScoreSaber には挑戦の記録・統計の公開の設定・FC の精度・acc/pass/tech のレーティングが無いので取らない（リプレイは ScoreSaber のページで見るだけ＝my_replay.py。JD は読まない）
-#  - ランク譜面: 全曲データとの違いが変わったら、変わった曲だけ1曲ずつ取って直す（_fetch_songs）。曲が多い・取れない時・初回・90日ごとは一覧を全部
+#  - ランク譜面: 増えた・外れた譜面は、全曲データとの違いが変わったら、変わった曲だけ1曲ずつ取って直す（_fetch_songs）。曲が多い・取れない時・初回・
+#    30日ごとは一覧を全部。全曲データの ScoreSaber の★は前の枠の物なので見ず、★の付け直しは自分の PP の上位の譜面の★で、全曲データに載らない
+#    増減はランク譜面の数で気づく（_watch・_gap）
 #  - 自分のスコア: 初回（とプレイヤーを変えた時・譜面の★が変わった時・ランク譜面が増えた時）は PP の高い順に全部（ランクの物だけ残す）、2回目からは
 #    前回より後のスコアだけ（API の from。BeatLeader の lastTryTime と違い、ScoreSaber には自己ベストを伸ばした時のスコアしか無い）
 #  - 比較対象: 取っていない人は全部、ランクのスコアが変わった（総ランクスコアが変わった）人は前回より後の分だけ取り足す。
 #    精度は★に依らないので、譜面の★が変わっても取り直さない（スコアの★は譜面の一覧から入れ直す＝_sync_stars）。
 #    ランクになる前に遊んでいたスコアは取り足しでは入らないので、新しくランクになった譜面ごとに国内の人のスコアを取って埋める（_fill_new_maps）
-import json, logging, math, time
+import json, logging, math, statistics, time
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 from . import scoresaber as ss, song_details as sd
 from .http import Cancelled, NetError, MAX_CONCURRENCY
 from .. import review
 from ..estimate import sspp
+from ..estimate.assemble import auto_star_ranges
 from ..estimate.model import pick_pool
+from ..settings import difficulty_of
 from ..store.db import now
 
 log = logging.getLogger('bln.ss')
 
 MAPS_INTERVAL = 20 * 3600       # refresh.py と同じ（全曲データで確かめるのは1日1回まで）
 MAPS_FALLBACK = 7 * 86400       # 同じ（全曲データが取れない・古い間の間隔）
-# 変化が無くても一覧を全部取る間隔は BeatLeader（30日）より長い: ScoreSaber の譜面の情報で使うのは★とランクかどうかだけで、どちらも全曲データで
-# 変化が分かる（BeatLeader のような「★が同じままのレーティングのやり直し」が無い）。念のための取り直しだけなので、約60回の要求を月1回は使わない
-MAPS_MAX_AGE = 90 * 86400
+# 変化が無くても一覧を全部取る間隔（BeatLeader と同じ）。全曲データには PPv3 の★が無く、自分の上位に無い譜面だけの★の付け直しは _watch では
+# 分からないため（PPv3 の前は、★も全曲データで分かったので 90日だった）
+MAPS_MAX_AGE = 30 * 86400
 TRY_MARGIN = 3600               # 前回より後のスコアを取る時の重なり（秒）
 MAX_PAGES = 200
 MISMATCH_TOL, MISMATCH_SHARE, MISMATCH_MIN_COMPARED = 0.5, 0.1, 10   # refresh.py と同じ（式と API の PP のずれの見張り）
+STARS_CHANGED = 0.001           # ★が変わったと見る差
+CURVE_ACC = 0.96                # 譜面の曲線を取るのは、自分の自己ベストがこの精度以上の譜面（曲線が譜面で大きく違うのは 95% より上だけ）
+CURVE_MAX = 100                 # 1回の取得で取る曲線の数（残りは次の取得で）
+# 前の枠の★ → 新しい★の対応（star_table）: 0.5 刻みの節ごとに、前の★が STAR_NEAR 以内の譜面（STAR_MIN 以上ある節だけ）の新しい★の中央値
+STAR_STEP, STAR_NEAR, STAR_MIN = 0.5, 0.25, 5
+AUTO_RANGE_TOL = 0.3            # セットの★の範囲が、自動で入れた物のままと見る差（入れた後に自己ベストが増えて、少しずれる）
+REALM_TABLES = ('leaderboards', 'scores', 'score_history', 'player_snapshots', 'self_history')   # 枠ごとの値が入る表
+# 切り替えで消す meta（取り直す印・前の枠の一覧と比べた物。last_run_at は、取り直しが最後まで済むまで「取れていない」にするため）
+REALM_META = ('self_scores_synced_at', 'last_run_at', 'prev_run_at', 'ranking_at', 'maps_checked_at', 'maps_diff', 'maps_diff_sig', 'maps_gap',
+              'song_details_etag', 'new_maps')
 
 
 def _day(ts):
     return time.strftime('%Y-%m-%d', time.gmtime(ts))
+
+
+def old_realm(st):
+    """ScoreSaber の DB が、前の枠（PPv3 の前）のデータのままか。まだ何も取っていない DB は違う"""
+    return st.meta('realm') != str(ss.REALM) and any(st.q1('SELECT 1 AS x FROM %s LIMIT 1' % t) for t in REALM_TABLES)
+
+
+def star_table(pairs):
+    """同じ譜面の (前の枠の★, 新しい★) の並び → 対応 [[前の★, 新しい★]]（どちらも小さい順）。譜面が少なすぎれば空"""
+    out, i = [], 1
+    while i * STAR_STEP <= 20:
+        s = i * STAR_STEP
+        near = [b for a, b in pairs if abs(a - s) <= STAR_NEAR]
+        if len(near) >= STAR_MIN:
+            out.append([s, round(max([statistics.median(near)] + [v for _, v in out[-1:]]), 3)])
+        i += 1
+    return out
+
+
+def new_star(table, x):
+    """前の枠の★ x（★の範囲の端）→ 新しい★（star_table の節の間は直線。下の外は比・上の外は差を保つ）。0（自動・無し）は 0 のまま"""
+    if not x or not table:
+        return x
+    (s0, v0), (s1, v1) = table[0], table[-1]
+    if x <= s0:
+        return x * v0 / s0
+    if x >= s1:
+        return v1 + (x - s1)
+    (a, va), (b, vb) = next((p, q) for p, q in zip(table, table[1:]) if p[0] <= x <= q[0])
+    return va + (x - a) / (b - a) * (vb - va)
 
 
 class SSRefresh:
@@ -86,10 +134,20 @@ class SSRefresh:
                 self.o._warn('ss-player-not-found', pid)
                 return
             raise
+        # 前の枠のデータがあれば入れ替える。PPv3 の一覧が全部そろってから、自分の値と一緒に1つのトランザクションで（途中でやめても・失敗しても、
+        # 前の枠と PPv3 が混ざった DB を作らない。一覧がそろわなければ何も変えず、次の取得でやり直す）
+        maps = None
+        if old_realm(st):
+            maps = self._list_maps()
+            if maps is None or not maps[1]:
+                return
         if st.meta('last_run_player') not in (None, pid):
             st.set_meta('self_scores_synced_at', None)   # 人を変えた: 前の人の「前回」から取り足さない
-        prev_run = st.q1('SELECT MAX(run_at) AS t FROM player_snapshots WHERE player_id=?', (pid,))['t']
         with st.tx():
+            if maps is not None:
+                self._switch(maps[0], run_at)
+            st.set_meta('realm', ss.REALM)
+            prev_run = st.conn.execute('SELECT MAX(run_at) FROM player_snapshots WHERE player_id=?', (pid,)).fetchone()[0]
             st.upsert('players', {**me, 'seen_at': run_at, 'is_self': 1}, ['player_id'])
             st.conn.execute('INSERT OR REPLACE INTO player_snapshots(run_at, player_id, pp, rank, country_rank) VALUES(?,?,?,?,?)',
                             (run_at, pid, me['pp'], me['rank'], me['country_rank']))
@@ -151,8 +209,61 @@ class SSRefresh:
 
         # 7. 比較対象のスコア
         self._fetch_pool(pid, country, me['country_rank'], s, run_at)
+
+        # 8. 自分の高い精度の自己ベストがある譜面の PP の曲線
+        self._fetch_curves(pid)
         st.set_meta('last_run_at', run_at)
         st.set_meta('last_run_player', pid)
+
+    # ---- 枠の切り替え（前の枠 → PPv3） ----
+    def _switch(self, rows, run_at):
+        """前の枠のデータを PPv3 の枠に入れ替える（rows は PPv3 のランク譜面の一覧の全部。呼ぶ側の tx の中）。
+        譜面の★・スコアの★と PP を新しくし、前の枠の順位・PP・推移を消し、自分のスコアと比較対象を全部取り直す印を付ける（精度は枠で変わらないので、
+        取り直す前の自己ベストもそのまま使える。PP はアプリの式で求めておき、取り直すと API の値になる）。残す物: 自己ベストの記録の精度と日時・出力の
+        記録・振り返り・固定と今後出さない。保存したリストは作った時の設定を空にする（前の★と PP のリストを出さない。次に出す時に作り直す）。
+        realm_at は入れ替えた時刻（それより前に出したリストの「見込み」は前の枠の PP なので、ホームに出さない＝review.py）、realm_todo は
+        ★の範囲とリストの入れ直しに使う物（serve.py の ss_realm_followup）: stars＝前の★と新しい★の対応、sets＝その時の ScoreSaber のセット
+        （アーカイブも）の★の範囲、auto＝そのうち、★の範囲が自動で入れた物のままのセット（_auto_sets）"""
+        st, q = self.store, self.store.conn.execute
+        old = {r[0]: r[1] for r in q('SELECT leaderboard_id, stars FROM leaderboards WHERE status=3 AND stars>0')}
+        new = {r['leaderboard_id']: r['stars'] for r in rows}
+        ss_sets = [p for p in self.settings.presets() + self.settings.presets(archived=True) if p['source'] == 'ss']
+        auto = self._auto_sets(ss_sets, run_at)       # 前の★のうちに見る
+        q('UPDATE leaderboards SET status=NULL, stars=NULL, pp_curve=NULL')
+        for r in rows:
+            self._put_map(r, run_at)
+        self._sync_stars()
+        for t in ('scores', 'score_history'):   # ランクでない譜面は★も PP も無し
+            st.conn.executemany('UPDATE %s SET pp=? WHERE rowid=?' % t, [
+                (sspp.pp(acc, new[lid]) if acc is not None and new.get(lid) else None, rowid)
+                for rowid, lid, acc in q('SELECT rowid, leaderboard_id, acc FROM %s' % t).fetchall()])
+        q('DELETE FROM player_snapshots')
+        q('DELETE FROM self_history')
+        q('UPDATE players SET pp=NULL, rank=NULL, country_rank=NULL, last_ranked_score_time=NULL, ranked_play_count=NULL, seen_at=NULL, '
+          'scores_fetched_at=NULL, scores_last_ranked_time=NULL')
+        q('UPDATE rec_lists SET settings=NULL')
+        q('DELETE FROM meta WHERE key IN (%s)' % ','.join('?' * len(REALM_META)), REALM_META)
+        sets = {p['id']: [p['values']['star_min'], p['values']['star_max']] for p in ss_sets}
+        table = star_table([(v, new[k]) for k, v in old.items() if new.get(k)])
+        st.set_meta('maps_fetched_at', run_at)
+        st.set_meta('realm_at', run_at)
+        st.set_meta('realm_todo', json.dumps({'stars': table, 'sets': sets, 'auto': auto}))
+        log.info('ss switched to realm %d: %d ranked maps (%d before)', ss.REALM, len(new), len(old))
+
+    def _auto_sets(self, presets, run_at):
+        """★の範囲が、自動で入れた物（その難しさの段階の auto_star_ranges。準備の画面・取り先の切り替え）のままのセットの id。利用者が自分で決めた
+        範囲を、段階の範囲で上書きしないため（前の枠の★で求めた段階の範囲と比べる。AUTO_RANGE_TOL まで）"""
+        mine = self.store.q('SELECT s.leaderboard_id, s.modifiers, s.timeset, l.mode, l.stars FROM scores s JOIN leaderboards l USING(leaderboard_id) '
+                            'WHERE s.player_id=? AND l.status=3 AND l.stars>0', (self.pid,))
+        est = [{**r, 'kind': 'played'} for r in mine]
+        model = SimpleNamespace(my_scores={r['leaderboard_id']: r for r in mine})
+        out = []
+        for p in presets:
+            v = p['values']
+            rng = (auto_star_ranges(est, model, v['modes'], run_at) or {}).get(difficulty_of(v))
+            if rng and all(abs(a - b) <= AUTO_RANGE_TOL + 1e-9 for a, b in zip(rng, (v['star_min'], v['star_max']))):
+                out.append(p['id'])
+        return out
 
     # ---- ランク譜面 ----
     def _maps_check(self, run_at):
@@ -163,9 +274,10 @@ class SSRefresh:
         return True, (st.meta('song_details_etag') if last else None)
 
     def _update_maps(self, run_at):
-        """ランク譜面を取るかを決めて取る。1日1回、全曲データの ScoreSaber の★と手元の★を比べ、違いが前に取った時から変わったら、変わった曲だけ
-        取る（_fetch_songs）。初回・MAPS_MAX_AGE たった時・全曲データが使えないまま MAPS_FALLBACK たった時・曲だけでは取れない時は一覧を全部
-        （_fetch_maps）。返り値は、自分のスコアを全部取り直すか（_save_maps）"""
+        """ランク譜面を取るかを決めて取る。1日1回、全曲データのランクの譜面の集合と手元を比べ、違いが前に取った時から変わったら、変わった曲だけ取る
+        （_fetch_songs）。その後の手元が、ランク譜面の数・自分の PP の上位の譜面の★（_watch）と合わない時・初回・MAPS_MAX_AGE たった時・全曲データが
+        使えないまま MAPS_FALLBACK たった時・曲だけでは取れない時は一覧を全部（_fetch_maps）。この回に枠を切り替えて一覧を取った時は、比べる元を
+        覚えるだけ。返り値は、自分のスコアを全部取り直すか（_save_maps）"""
         st = self.store
         last = int(st.meta('maps_fetched_at') or 0)
         due, want = self._maps_check(run_at)
@@ -187,45 +299,70 @@ class SSRefresh:
         except sd.Unavailable as e:
             log.info('song details unavailable (ss): %s', e)
         st.set_meta('maps_checked_at', run_at)
-        ranked = parsed.ss if parsed is not None else None
-        rows = lambda: st.q('SELECT hash, mode, difficulty, stars FROM leaderboards WHERE status=3')
         need = not last or run_at - last >= (MAPS_MAX_AGE if usable else MAPS_FALLBACK)
-        changed, complete = False, True
-        if ranked is not None and usable and not need:
-            songs = self._changed_songs(sd.diff_items(ranked, rows()), sd.signature(sd.changes(ranked, rows())))
-            if songs:
-                log.info('ss ranked maps changed: %d songs', len(songs))
-                got = self._fetch_songs(songs, run_at)
-                need = got is None
-                changed = bool(got)
+        check = bool(last) and last != run_at   # 初回は取るだけ・枠を切り替えた回は一覧を取ったばかり
+        changed, complete, watch = False, True, (None, {})
+        if check:
+            watch = self._watch()
+            if parsed is not None and usable and not need:
+                songs = self._changed_songs(parsed.ss)
+                if songs:
+                    log.info('ss ranked maps changed: %d songs', len(songs))
+                    got = self._fetch_songs(songs, run_at)
+                    need = got is None
+                    changed = bool(got)
+            gap = self._gap(*watch)
+            if gap and gap != st.meta('maps_gap'):
+                log.info('ss ranked maps differ from the list: %s', gap[:200])
+                need = True
         if need:
             got = self._fetch_maps(run_at)
             if got is None:
-                return False   # 取れなかった: 印を覚えないので、次に確かめた時にもう一度取る
-            changed, complete = got
+                return changed   # 取れなかった: 印を覚えないので、次に確かめた時にもう一度取る
+            changed, complete = got[0] or changed, got[1]
+        if check:   # 取り直しても残る食い違い。覚えておき、同じ食い違いで毎日取り直さない
+            st.set_meta('maps_gap', self._gap(*watch) or None)
         if parsed is not None:
             self._apply_info(parsed.info)
             if complete:   # 一覧がそろわなかった時も覚えない（覚えると、抜けた譜面が「いつも残る違い」になり、次に全部取るまで気づかない）
                 with st.tx():
-                    st.set_meta('maps_diff', json.dumps(sd.diff_items(ranked, rows())))
-                    st.set_meta('maps_diff_sig', sd.signature(sd.changes(ranked, rows())))
+                    st.set_meta('maps_diff', json.dumps(self._set_diff(parsed.ss)))
                     st.set_meta('song_details_etag', etag)
                     st.set_meta('song_details_as_of', as_of)
         return changed
 
-    def _changed_songs(self, items, sig):
-        """全曲データとの今の違い（sd.diff_items）のうち、前に取った時（meta の maps_diff）に無かった物の曲 → ハッシュの並び。
-        前にあって今は無い違いの曲は聞かない: new・stars が消えるのは、手元（API で取った値）に全曲データが追いついたか、全曲データがランクから
-        外れたとした時（new は手元でもランクでない。stars は gone に変わるのでここに入る）、gone が消えるのは全曲データが手元と同じ★で
-        載せた時で、どれも手元が合っている。
-        前の版のデータには並びが無く、印（maps_diff_sig）だけがある: 印が同じなら変化なし、違えば違いの全部の曲"""
-        seen = self.store.meta_json('maps_diff')
-        if isinstance(seen, list):
-            seen = {tuple(x) for x in seen}
-            items = [x for x in items if tuple(x) not in seen]
-        elif sig == self.store.meta('maps_diff_sig'):
-            items = []
-        return sorted({x[1] for x in items})
+    def _set_diff(self, ranked):
+        """全曲データ（ScoreSaber でランクの譜面 {(ハッシュ, モード, 難易度): ★}）と手元のランク譜面の、集合の違い: [種類, ハッシュ, モード, 難易度] の
+        並び。種類は new＝全曲データにだけある・gone＝手元にだけある。★は比べない（全曲データの ScoreSaber の★は、PPv3 でなく前の枠の★のまま）"""
+        mine = {((r['hash'] or '').lower(), r['mode'], r['difficulty'])
+                for r in self.store.q('SELECT hash, mode, difficulty FROM leaderboards WHERE status=3')}
+        return [['new', *k] for k in sorted(set(ranked) - mine)] + [['gone', *k] for k in sorted(mine - set(ranked))]
+
+    def _changed_songs(self, ranked):
+        """全曲データとの今の違い（_set_diff）のうち、前に取った時（meta の maps_diff）に無かった物の曲 → ハッシュの並び。
+        前にあって今は無い違いの曲は聞かない: new が消えるのは、手元に入ったか、全曲データがランクから外れたとした時（手元でもランクでない）、gone が
+        消えるのは全曲データが手元と同じ譜面を載せた時で、どれも手元が合っている"""
+        seen = {tuple(x) for x in self.store.meta_json('maps_diff') or []}
+        return sorted({x[1] for x in self._set_diff(ranked) if tuple(x) not in seen})
+
+    def _watch(self):
+        """PPv3 の枠だけの変化に気づくための2つを聞く → (ランク譜面の数, 自分の PP の上位1ページの譜面の {ID: ★})。全曲データには PPv3 の★が無く、
+        載るのも遅れうるため。聞けなければ (None, {})（次に確かめた時に）"""
+        try:
+            total = ss.ranked_count(self.c)
+            got, _total = ss.scores_page(self.c, self.pid, 1, 'top')
+            return total, {lb['leaderboard_id']: lb['stars'] for _, lb in got if lb['status'] == 3}
+        except NetError as e:
+            if isinstance(e, Cancelled):
+                raise
+            log.info('ss watch failed: %s', e.code)
+            return None, {}
+
+    def _gap(self, total, stars):
+        """_watch の答えと手元のランク譜面の食い違いの印（無ければ空）"""
+        mine = {r['leaderboard_id']: r['stars'] for r in self.store.q('SELECT leaderboard_id, stars FROM leaderboards WHERE status=3')}
+        bad = sorted([k, mine[k], v] for k, v in stars.items() if k in mine and abs((mine[k] or 0) - (v or 0)) > STARS_CHANGED)
+        return json.dumps([total, len(mine), bad]) if bad or (total is not None and total != len(mine)) else ''
 
     def _fetch_songs(self, songs, run_at):
         """変わった曲（ハッシュの並び）だけ1曲ずつ取って、その曲の譜面（増えた・★が変わった・ランクから外れた）を直す。返り値は _save_maps と同じ。
@@ -250,8 +387,8 @@ class SSRefresh:
             self._progress(done=i + 1)
         return self._save_maps(rows, run_at, gone)
 
-    def _fetch_maps(self, run_at):
-        """ランク譜面の一覧を全部取って入れ替える。返り値は (_save_maps の返り値, 一覧がそろったか)。取れなければ None"""
+    def _list_maps(self):
+        """ランク譜面の一覧を全部取る（保存はしない）→ (leaderboards の行, 一覧がそろったか)。取れなければ警告にして None"""
         self._phase('ssMaps')
         rows, page, total = [], 1, None
         try:
@@ -271,10 +408,15 @@ class SSRefresh:
             return None
         # 一覧がそろっていない（取っている間にランク譜面が増えた・並びが揺れた）時は、無かった譜面を「ランクから外れた」と決めつけない
         n = len({r['leaderboard_id'] for r in rows})
-        complete = not total or n >= total
+        complete = bool(total) and n >= total
         if not complete:
-            self.o._warn('ss-maps-incomplete', '%d/%d' % (n, total))
-        return self._save_maps(rows, run_at, whole=complete), complete
+            self.o._warn('ss-maps-incomplete', '%d/%s' % (n, total))
+        return rows, complete
+
+    def _fetch_maps(self, run_at):
+        """ランク譜面の一覧を全部取って入れ替える。返り値は (_save_maps の返り値, 一覧がそろったか)。取れなければ None"""
+        got = self._list_maps()
+        return None if got is None else (self._save_maps(got[0], run_at, whole=got[1]), got[1])
 
     def _save_maps(self, rows, run_at, gone=(), whole=False):
         """取ったランク譜面の行を保存する。gone はランクから外れた譜面の ID、whole は rows がランク譜面の全部か（無かった譜面は外れた物とし、
@@ -289,16 +431,22 @@ class SSRefresh:
                 st.set_meta('maps_fetched_at', run_at)
             st.conn.executemany('UPDATE leaderboards SET status=NULL WHERE leaderboard_id=?', [(x,) for x in gone])
             for r in rows:
-                # アップロード日は全曲データの物（BeatSaver）を _apply_info が入れる。前に入れた物を API の譜面を作った日時で上書きしない
-                has = st.conn.execute('SELECT upload_time FROM leaderboards WHERE leaderboard_id=?', (r['leaderboard_id'],)).fetchone()
-                row = {k: v for k, v in r.items() if not (k == 'upload_time' and has is not None and has[0])}
-                st.upsert('leaderboards', {**row, 'updated_at': run_at}, ['leaderboard_id'])
+                self._put_map(r, run_at)
             self._sync_stars()
             new = {r['leaderboard_id']: r['stars'] for r in rows}
             grew = [k for k in new if k not in old] if old else []
             self._add_new_maps(grew)
-        return any(k in old and v is not None and old[k] is not None and abs(old[k] - v) > 0.001 for k, v in new.items() if k in mine) or (
+        return any(k in old and v is not None and old[k] is not None and abs(old[k] - v) > STARS_CHANGED for k, v in new.items() if k in mine) or (
             bool(grew) and bool(mine))
+
+    def _put_map(self, r, run_at=None):
+        """譜面の行を入れる（呼ぶ側の tx の中）。アップロード日は全曲データの物（BeatSaver）を _apply_info が入れるので、前に入れた物を API の譜面を
+        作った日時で上書きしない。★が変わった譜面の曲線は消す（曲線は★で変わる。_fetch_curves が取り直す）"""
+        has = self.store.conn.execute('SELECT upload_time, stars FROM leaderboards WHERE leaderboard_id=?', (r['leaderboard_id'],)).fetchone()
+        row = {k: v for k, v in r.items() if not (k == 'upload_time' and has is not None and has['upload_time'])}
+        if has is not None and 'stars' in row and abs((has['stars'] or 0) - (row['stars'] or 0)) > STARS_CHANGED:
+            row['pp_curve'] = None
+        self.store.upsert('leaderboards', {**row, 'updated_at': run_at} if run_at else row, ['leaderboard_id'])
 
     def _apply_info(self, info):
         """全曲データの譜面の特徴（ノーツ数・NJS・爆弾・壁・曲の長さ・アップロード日）を ScoreSaber の譜面に入れる（1秒のノーツは ノーツ ÷ 長さ）"""
@@ -364,8 +512,7 @@ class SSRefresh:
                 old = st.conn.execute('SELECT timeset FROM scores WHERE player_id=? AND leaderboard_id=?',
                                       (pid, row['leaderboard_id'])).fetchone()
                 # 譜面の行も足す（ランク譜面の一覧をまだ取っていない譜面のため）。アップロード日は一覧と全曲データに任せる
-                st.upsert('leaderboards', {k: v for k, v in lbrow.items() if (v is not None and k != 'upload_time') or k == 'leaderboard_id'},
-                          ['leaderboard_id'])
+                self._put_map({k: v for k, v in lbrow.items() if (v is not None and k != 'upload_time') or k == 'leaderboard_id'})
                 if old is None or (row['timeset'] and old['timeset'] != row['timeset']):
                     st.conn.execute('INSERT OR IGNORE INTO score_history(leaderboard_id, acc, pp, timeset, recorded_at) VALUES(?,?,?,?,?)',
                                     (row['leaderboard_id'], row['acc'], row['pp'], row['timeset'], run_at))
@@ -376,16 +523,53 @@ class SSRefresh:
         st.set_meta('self_scores_synced_at', run_at)
 
     def _check_formula(self, rows):
-        """アプリの ScoreSaber の式（sspp.py）と API の PP を比べる。合わなければ知らせる（ss-pp-formula。推定の PP がずれている）"""
-        compared = bad = 0
+        """アプリの ScoreSaber の式（sspp.py）と API の PP を比べる。合わなければ知らせる（ss-pp-formula。推定の PP がずれている）。比べるのは、譜面の
+        曲線があるか、どの譜面でも曲線が同じ所のスコアだけ（sspp.exact。標準の曲線は高い精度で譜面ごとにずれるので、上手な人に誤って知らせない）。
+        譜面の曲線があるのに合わない譜面は、曲線を消して取り直す（_fetch_curves。★が同じまま曲線だけ変わったのかもしれない）"""
+        curves = {r['leaderboard_id']: r['pp_curve'] for r in self.store.q('SELECT leaderboard_id, pp_curve FROM leaderboards WHERE pp_curve IS NOT NULL')}
+        compared, bad = 0, []
         for row, lb in rows:
-            if not row['pp'] or not lb.get('stars') or row['acc'] is None:
+            x = {**lb, 'pp_curve': curves.get(lb['leaderboard_id'])}
+            if not row['pp'] or not lb.get('stars') or row['acc'] is None or not sspp.exact(row['acc'], x):
                 continue
             compared += 1
-            if abs(sspp.pp(row['acc'], lb['stars']) - row['pp']) > MISMATCH_TOL:
-                bad += 1
-        if compared >= MISMATCH_MIN_COMPARED and bad >= compared * MISMATCH_SHARE:
-            self.o._notice('ss-pp-formula', '%d/%d' % (bad, compared))
+            if abs(sspp.pp_from_row(row['acc'], x) - row['pp']) > MISMATCH_TOL:
+                bad.append(lb['leaderboard_id'])
+        if bad:
+            with self.store.tx():
+                self.store.conn.executemany('UPDATE leaderboards SET pp_curve=NULL WHERE leaderboard_id=?', [(x,) for x in bad])
+        if compared >= MISMATCH_MIN_COMPARED and len(bad) >= compared * MISMATCH_SHARE:
+            self.o._notice('ss-pp-formula', '%d/%d' % (len(bad), compared))
+
+    def _fetch_curves(self, pid):
+        """自分の自己ベストの精度が高い（CURVE_ACC 以上）ランク譜面の PP の曲線を、まだ無い物だけ PP の高い順に取る（1回の取得で CURVE_MAX まで。
+        残りは次の取得で）。無ければ★の標準の曲線で求めるだけなので、取れなくても取得は失敗にしない（警告を1つ。残りは聞かない）"""
+        st = self.store
+        ids = [r['leaderboard_id'] for r in st.q(
+            'SELECT s.leaderboard_id FROM scores s JOIN leaderboards l USING(leaderboard_id) WHERE s.player_id=? AND l.status=3 AND s.acc>=? '
+            'AND l.pp_curve IS NULL ORDER BY s.pp DESC LIMIT ?', (pid, CURVE_ACC, CURVE_MAX))]
+        if not ids:
+            return
+        self._phase('ssCurves', len(ids))
+        failed = []
+
+        def one(lid):
+            if failed:
+                return
+            try:
+                text = sspp.thin(ss.pp_curve(self.c, lid))
+            except NetError as e:
+                if isinstance(e, Cancelled):
+                    raise
+                if e.code != 'http-404':
+                    failed.append(e.code)
+                    return
+                text = '[]'   # 曲線の無い譜面（もう聞かない）
+            with st.tx():
+                st.conn.execute('UPDATE leaderboards SET pp_curve=? WHERE leaderboard_id=?', (text, lid))
+        self._each(one, ids, 'ss-curves')
+        if failed:
+            self.o._warn('ss-curves', failed[0])
 
     # ---- 比較対象 ----
     def _add_new_maps(self, ids):

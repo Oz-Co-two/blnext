@@ -65,7 +65,7 @@ def test_norm_score_uses_modified_accuracy_and_drops_modded_stars():
          'leaderboard': {'id': 42, 'map': {'hash': 'ABC', 'songName': 'S', 'bpm': 150, 'bsid': 'abc1'},
                          'difficulty': {'difficulty': 7, 'gameMode': 'SoloOneSaber', 'rawDifficulty': '_Expert_SoloOneSaber'},
                          'createdAt': '2025-01-02T03:04:05.000Z',
-                         'realm': {'leaderboardStatus': 'RANKED', 'stars': 5.5, 'rankedAt': '2025-02-03T04:05:06.000Z'}}}
+                         'realm': {'realmId': 2, 'leaderboardStatus': 'RANKED', 'stars': 5.5, 'rankedAt': '2025-02-03T04:05:06.000Z'}}}
     row, lb = ss.norm_score(x)
     assert row['acc'] == pytest.approx(0.855)   # PP の精度（モディファイアを掛けた点数）
     assert row['modifiers'] == 'NO' and row['stars'] is None   # 曲線には使わない
@@ -114,8 +114,10 @@ def test_no_ss_player_does_not_touch_scoresaber(tmp_path):
 
 def test_first_fetch_saves_scoresaber_data(tmp_path, at):
     bl, fss, st, sst, s, r = make(tmp_path)
+    fss.days = [(ss.REALM_START + k * 86400, 5800 + k, 150 - k) for k in range(5)]
     p = r.run_sync()
     assert p['error'] is None and p['warnings'] == [] and p['notices'] == []
+    assert sst.meta('realm') == '2' and sst.meta('realm_todo') is None   # 新しい人: 切り替える物が無い（★の範囲の入れ直しも知らせも無い）
     assert int(sst.meta('last_run_at')) == T0 and sst.meta('last_run_player') == fss.self_id and sst.meta('source') == 'ss'
     me = sst.q1('SELECT * FROM players WHERE is_self=1')
     assert me['player_id'] == fss.self_id and me['country_rank'] == 15
@@ -128,7 +130,8 @@ def test_first_fetch_saves_scoresaber_data(tmp_path, at):
     # 比較対象は範囲の 10人（BeatLeader と同じ pick_pool）
     got = {x['player_id'] for x in sst.q('SELECT DISTINCT player_id FROM scores WHERE player_id<>?', (fss.self_id,))}
     assert got == SS_POOL
-    assert n(sst, 'SELECT COUNT(*) AS n FROM self_history WHERE source=?', ('api',)) == 5   # 順位が -1 の日は入れない
+    # 順位の推移: 枠（PPv3）の始まりより前の日は前の枠の値が返るので捨てる。順位が -1 の日も入れない
+    assert [(x['pp'], x['rank']) for x in sst.q("SELECT * FROM self_history WHERE source='api' ORDER BY date")] == [(5800 + k, 150 - k) for k in range(5)]
     # BeatLeader の DB は BeatLeader の物だけ
     assert n(st, 'SELECT COUNT(*) AS n FROM leaderboards') == 40 and n(st, "SELECT COUNT(*) AS n FROM players WHERE player_id LIKE '7%'") == 0
     assert p['requests'] >= len(fss.calls) + len(bl.calls) - 1
@@ -198,16 +201,17 @@ def test_song_details_shared_and_features_added(tmp_path, at):
     fss.calls.clear()
     at(T0 + 86400)
     r.run_sync()
-    assert fss.calls_to('/api/v2/leaderboards') == [] and sst.meta('song_details_etag') == 'e1'
-    # ScoreSaber の★が変わった（自分のスコアのある譜面）: 一覧を取り直し、自分のスコアを全部取り直す
+    assert fss.lists() == [] and len(fss.calls_to('/api/v2/leaderboards')) == 1   # ランク譜面の数だけを聞く
+    assert sst.meta('song_details_etag') == 'e1'
+    # ScoreSaber の★が変わった（自分のスコアのある譜面。全曲データの★は前の枠の物なので変わらない）: 自分の PP の上位の譜面の★で気づいて
+    # 一覧を取り直し、自分のスコアを全部取り直す
     fss.maps[2] = ('5002', 9.9, fss.maps[2][2])
-    fss.song_details(bl, T0 + 2 * 86400, 'e2')
     fss.calls.clear()
     at(T0 + 2 * 86400)
     p = r.run_sync()
     assert p['warnings'] == []
-    assert len(fss.calls_to('/api/v2/leaderboards')) == 1
-    assert [q['sort'] for q in fss.calls_to('/%s/scores' % fss.self_id)] == ['top']
+    assert len(fss.lists()) == 1
+    assert [q['sort'] for q in fss.calls_to('/%s/scores' % fss.self_id)] == ['top', 'top']   # ★を確かめた1ページと、全部の取り直し
     row = sst.q1('SELECT stars, pp FROM scores WHERE player_id=? AND leaderboard_id=?', (fss.self_id, '5002'))
     assert row['stars'] == 9.9
 
@@ -231,3 +235,22 @@ def test_changing_player_fetches_all_again(tmp_path, at):
     r.run_sync()
     assert [q['sort'] for q in fss.calls_to('/7016/scores')] == ['top']
     assert sst.q1('SELECT player_id FROM players WHERE player_id=? AND is_self=1', ('7016',))
+
+
+def test_why_the_rank_dropped_from_real_fetches(tmp_path):
+    # ホームの、国内順位が下がった理由（views._rank_why。分け方は test_rank_why.py）が、本物の取得の書いた回からも出る（BeatLeader と ScoreSaber。
+    # 250位なら 201〜300位のページと、離れた目標の順位のページだけを取る）
+    from core import views
+    bl, fss, st, sst, s, r = make(tmp_path, FakeBL(n_players=420, self_rank=250), FakeSS(n_players=420, self_rank=250))
+    r.run_sync()
+    assert views.home(st, s)['rankWhy'] is None and views.home(sst, s)['rankWhy'] is None
+    for f in (bl, fss):
+        for rank in (220, 150):
+            near = f.players[rank - 1]
+            f.players.insert(rank - 1, {**near, 'id': near['id'] + '00', 'name': 'New %d' % rank, 'pp': near['pp'] + 5})
+    r.run_sync()
+    for store in (st, sst):
+        h = views.home(store, s)
+        assert h['passed'] == h['passedBy'] == []
+        assert h['rankWhy'] == {'at': h['dataAt'], 'from': 250, 'to': 252, 'lo': 201, 'hi': 300, 'out': 1,
+                                'inNew': [{'name': 'New 220', 'countryRank': 221}], 'back': [], 'also': [], 'none': False}

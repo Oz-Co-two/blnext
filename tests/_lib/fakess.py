@@ -1,6 +1,8 @@
 # テスト用の作り物の ScoreSaber（SSClient の opener に渡す。core/fetch/scoresaber.py の v2 の API の形）。プレイヤー・譜面・スコアはすべて作り物。
 # 譜面 i の曲（hash）は作り物の BeatLeader（fakebl.py）の譜面 'LB%03d' と同じ（両方で同じ曲の「今後出さない」を確かめるため）。
-# PP はアプリの式（core/estimate/sspp.py）で出す
+# PP はアプリの式（core/estimate/sspp.py）で出す。
+# 枠（realm）: 本物と同じく、realmId を省くと枠 1（PPv3 の前）で答える。枠 1 は★・PP・順位・総PP が枠 2（PPv3）と違い、ランクでない譜面のスコアも
+# 混ざるので、アプリが realmId を渡し忘れるとテストの値が合わなくなる。maps・players の値は枠 2 の物（アプリが見る方）
 import io
 from datetime import datetime, timezone
 from urllib.parse import urlsplit, parse_qs
@@ -8,6 +10,7 @@ import urllib.error
 
 from fakebl import Resp, _hash, song_details_gz
 from core.estimate import sspp
+from core.fetch import scoresaber as ssapi
 
 PAGE = 100
 
@@ -25,7 +28,10 @@ class FakeSS:
     maps: [(leaderboard_id, ★, 作った日時)]（全部ランク）。my_scores: {leaderboard_id: {acc, time, mods}}（素の精度・モディファイアの並び）。
     unranked: 自分のランクでないスコアの譜面（PP 0。取得で落ちることを確かめる）。maps に無い譜面はどれもランクでない。
     diffs: {leaderboard_id: (同じ曲の譜面の ID, difficulty の数)}（1曲に難易度が2つ以上ある時。無ければ1曲に ExpertPlus だけ）。
-    known: ランクではないが ScoreSaber にある譜面（1曲を引く /maps/hash に UNRANKED で出す。maps にも known にも無い曲は 404）"""
+    known: ランクではないが ScoreSaber にある譜面（1曲を引く /maps/hash に UNRANKED で出す。maps にも known にも無い曲は 404）。
+    old_only: 枠 1 でだけランクの譜面 {leaderboard_id: 枠 1 の★}。枠 2 の /maps/hash には、本物と同じく枠 1 の行のまま混ざる。
+    days: 枠 2 の始まりより後の順位の推移 [(日時, PP, 世界順位)]（始まりより前の日は、枠 2 でも枠 1 の値が返る）。
+    curves: {leaderboard_id: [(精度, 倍率)]}（譜面の曲線。無ければ★の標準の曲線）。no_curve: 曲線が無い（404）譜面"""
     def __init__(self, n_players=30, self_rank=15, n_maps=40, self_id=None):
         self.players = [{'id': '7%03d' % r, 'name': 'SS Player %d' % r, 'pp': 6000 - r * 10.0, 'ranked': 100000 + r, 'count': 50}
                         for r in range(1, n_players + 1)]
@@ -39,6 +45,10 @@ class FakeSS:
         self.no_replay = set()  # 自分のスコアはあるが、リプレイが残っていない譜面（hasReplay が false）
         self.diffs = {}
         self.known = []
+        self.old_only = {}
+        self.days = []
+        self.curves = {}
+        self.no_curve = set()
         self.hidden = set()     # 一覧（/api/v2/leaderboards）に出ない譜面（件数には数える＝取っている間に並びが揺れたふり）
         self.score_pages = {}   # leaderboard_id → /leaderboards/{id}/scores の totalPages（人の多い国のふり。中身は増えない）
         self.pool_scores = {}   # プレイヤーの ID → {leaderboard_id: {acc, time, mods}}（無ければ順位から作る）
@@ -56,6 +66,19 @@ class FakeSS:
     def is_ranked(self, lb):
         return any(l == lb for l, _, _ in self.maps)
 
+    def old_stars(self, lb):
+        """枠 1 の★（枠 2 と必ず違う。順は同じ）"""
+        return self.old_only[lb] if lb in self.old_only else round(self.stars_of(lb) * 0.7 + 1.5, 2)
+
+    def curve_of(self, lb):
+        """譜面の曲線（sspp の形）"""
+        c = self.curves.get(lb)
+        return ([a for a, _ in c], [v for _, v in c]) if c else sspp.standard(self.stars_of(lb))
+
+    def lists(self):
+        """ランク譜面の一覧を取った要求（件数だけを聞く limit=1 は除く）"""
+        return [q for q in self.calls_to('/api/v2/leaderboards') if q['limit'] != '1']
+
     def song_hash(self, lb):
         return _hash('LB%03d' % (int(self.diffs.get(lb, (lb,))[0]) - 5000))
 
@@ -67,23 +90,25 @@ class FakeSS:
                 p['ranked'] += 1000
                 p['count'] += 1
 
-    def _player(self, p, r):
+    def _player(self, p, r, realm=2):
+        if realm == 1:   # 枠 1 の順位・PP
+            p, r = {**p, 'pp': p['pp'] - 1500.25, 'ranked': p['ranked'] + 7}, r + 2
         return {'id': p['id'], 'name': p['name'], 'country': p.get('country', 'JP'), 'avatar': 'https://cdn.scoresaber.com/avatars/x.jpg',
                 'stats': {'rank': r * 10, 'countryRank': r, 'totalPP': p['pp'], 'totalRankedScore': str(p['ranked']),
                           'totalPlayedRankedLeaderboards': p['count']}}
 
-    def _lb(self, lb):
+    def _lb(self, lb, realm=2):
         i = int(lb) - 5000
-        ranked = self.is_ranked(lb)
+        ranked = self.is_ranked(lb) or (realm == 1 and lb in self.old_only)
         d = self.diffs.get(lb, (lb, 9))[1]
-        stars = self.stars_of(lb) if ranked else 0
+        stars = 0 if not ranked else self.stars_of(lb) if realm == 2 else self.old_stars(lb)
         created = next((c for l, _, c in self.maps if l == lb), 1600000000)
         return {'id': int(lb), 'map': {'id': i, 'hash': self.song_hash(lb).upper(), 'songName': 'SS Song %s' % lb, 'songSubName': '',
                                        'songAuthorName': 'A', 'levelAuthorName': 'M', 'bpm': 120, 'bsid': 'a%d' % i},
                 'difficulty': {'id': int(lb), 'difficulty': d, 'gameMode': 'SoloStandard',
                                'rawDifficulty': '_%s_SoloStandard' % {7: 'Expert', 9: 'ExpertPlus'}[d]},
                 'maxScore': 1000000, 'createdAt': _iso(created),
-                'realm': {'realmId': 1, 'leaderboardStatus': 'RANKED' if ranked else 'UNRANKED', 'positiveModifiers': False,
+                'realm': {'realmId': realm, 'leaderboardStatus': 'RANKED' if ranked else 'UNRANKED', 'positiveModifiers': False,
                           'stars': stars, 'rankedAt': _iso(created + 86400) if ranked else None}}
 
     def _scores_of(self, pid):
@@ -98,20 +123,23 @@ class FakeSS:
         return {lb: {'acc': 0.86 + (r % 7) * 0.01 + i * 0.001, 'time': 1690000000 + i, 'mods': []}
                 for i, (lb, _, _) in enumerate(self.maps[: 10 + r])}
 
-    def _score(self, lb, s):
+    def _score(self, lb, s, realm=2):
         mult = 1.0 + sum({'NF': -0.5, 'NO': -0.05, 'NA': -0.3, 'SS': -0.3, 'NB': -0.1}.get(m, 0) for m in s['mods'])
         unmod = int(s['acc'] * 1000000)
-        ranked = self.is_ranked(lb)
-        pp = sspp.pp(s['acc'] * mult, self.stars_of(lb)) if ranked else 0
+        if realm == 1:
+            pp = 40 * self.old_stars(lb) * s['acc'] * mult if self.is_ranked(lb) or lb in self.old_only else 0
+        else:
+            pp = sspp.pp(s['acc'] * mult, self.stars_of(lb), self.curve_of(lb)) if self.is_ranked(lb) else 0
         return {'score': {'id': int(lb) * 10, 'accuracy': s['acc'], 'unmodifiedScore': unmod, 'modifiedScore': int(unmod * mult),
                           'pp': pp, 'weight': 1, 'mods': list(s['mods']), 'badCuts': 1, 'missedNotes': 2, 'fullCombo': False,
                           'createdAt': _iso(s['time'])},
-                'leaderboard': self._lb(lb)}
+                'leaderboard': self._lb(lb, realm)}
 
-    def _song(self, h):
-        """/api/v2/maps/hash/{hash} の応答（1曲の全難易度）。/api/v2/leaderboards の1行と違い、difficulty が数字のまま・gameMode と
+    def _song(self, h, realm=2):
+        """/api/v2/maps/hash/{hash} の応答（1曲の全難易度。その枠でランクでない難易度は、枠 1 の行で混ざる）。/api/v2/leaderboards の1行と違い、difficulty が数字のまま・gameMode と
         rawDifficulty が外側にあり、曲の情報は親にある。無い曲は None"""
-        lbs = [self._lb(lb) for lb in [l for l, _, _ in self.maps] + self.known if self.song_hash(lb) == h.lower()]
+        lbs = [self._lb(lb, realm if self.is_ranked(lb) else 1) for lb in [l for l, _, _ in self.maps] + self.known + list(self.old_only)
+               if self.song_hash(lb) == h.lower()]
         if not lbs:
             return None
         return {**lbs[0]['map'], 'verified': True, 'leaderboards': [
@@ -146,11 +174,14 @@ class FakeSS:
         if path in self.status_for:
             raise urllib.error.HTTPError(req.full_url, self.status_for[path], 'x', {}, io.BytesIO(b''))
         page, limit = int(q.get('page', 1)), int(q.get('limit', 50))
+        realm = int(q.get('realmId', 1))
+        if realm not in (1, 2):
+            raise urllib.error.HTTPError(req.full_url, 404, 'no realm', {}, io.BytesIO(b''))
         if path == '/api/v2/players':
             if 'search' in q:
-                rows = [self._player(p, r) for r, p in enumerate(self.players, 1) if q['search'].lower() in p['name'].lower()][:limit]
+                rows = [self._player(p, r, realm) for r, p in enumerate(self.players, 1) if q['search'].lower() in p['name'].lower()][:limit]
                 return Resp({'data': rows, 'metadata': {'totalItems': len(rows)}}, headers=self.headers)
-            rows = [self._player(p, r) for r, p in enumerate(self.players, 1)]
+            rows = [self._player(p, r, realm) for r, p in enumerate(self.players, 1)]
             return Resp({'data': rows[(page - 1) * limit: page * limit], 'metadata': {'totalItems': len(rows), 'page': page}},
                         headers=self.headers)
         parts = path.split('/')
@@ -159,20 +190,23 @@ class FakeSS:
             p = next((x for x in self.players if x['id'] == pid), None)
             if not p:
                 raise urllib.error.HTTPError(req.full_url, 404, 'nf', {}, io.BytesIO(b''))
-            return Resp(self._player(p, self.rank_of(pid)), headers=self.headers)
+            return Resp(self._player(p, self.rank_of(pid), realm), headers=self.headers)
         if path.startswith('/api/v2/players/') and '/scores/hash/' in path:   # 1曲の自分のスコア（…/scores/hash/{hash}/{SoloStandard}/{9}）
             pid, (h, mode, diff) = parts[4], parts[7:]
             lb = next((l for l in self._scores_of(pid) if self.song_hash(l) == h.lower()
                        and (mode, diff) == ('SoloStandard', str(self.diffs.get(l, (l, 9))[1]))), None)
             if lb is None:
                 raise urllib.error.HTTPError(req.full_url, 404, 'nf', {}, io.BytesIO(b''))
-            return Resp({**self._score(lb, self._scores_of(pid)[lb])['score'], 'hasReplay': lb not in self.no_replay}, headers=self.headers)
+            return Resp({**self._score(lb, self._scores_of(pid)[lb], realm)['score'], 'hasReplay': lb not in self.no_replay}, headers=self.headers)
         if path.endswith('/history'):
-            return Resp([{'rank': 150 - d, 'totalPP': 5800 + d, 'createdAt': _iso(1700000000 + d * 86400)} for d in range(5)]
-                        + [{'rank': -1, 'totalPP': 0, 'createdAt': _iso(1690000000)}], headers=self.headers)
+            start = ssapi.REALM_START or 1797260481
+            days = [(start - k * 86400, 4300 - k, 260 + k) for k in range(5, 0, -1)]      # 枠 2 の始まりより前は、どちらの枠でも枠 1 の値
+            days += self.days if realm == 2 else [(t, pp - 1500, r + 100) for t, pp, r in self.days]
+            return Resp([{'rank': -1, 'totalPP': 0, 'createdAt': _iso(1690000000)}]
+                        + [{'rank': r, 'totalPP': pp, 'createdAt': _iso(t)} for t, pp, r in days], headers=self.headers)
         if path.endswith('/scores') and path.startswith('/api/v2/players/'):
             pid = parts[4]
-            items = [self._score(lb, s) for lb, s in self._scores_of(pid).items()]
+            items = [self._score(lb, s, realm) for lb, s in self._scores_of(pid).items() if realm == 1 or self.is_ranked(lb)]
             if q.get('sort') == 'recent':
                 items.sort(key=lambda x: -_ts(x['score']['createdAt']))
             else:
@@ -183,23 +217,27 @@ class FakeSS:
             return Resp({'data': items[(page - 1) * limit: page * limit], 'metadata': {'totalItems': len(items), 'page': page}},
                         headers=self.headers)
         if path == '/api/v2/leaderboards':
-            rows = [self._lb(lb) for lb, _, _ in sorted(self.maps, key=lambda m: m[2]) if lb not in self.hidden]
+            rows = [self._lb(lb, realm) for lb, _, _ in sorted(self.maps, key=lambda m: m[2]) if lb not in self.hidden]
+            rows += [self._lb(lb, realm) for lb in self.old_only] if realm == 1 else []
             return Resp({'data': rows[(page - 1) * limit: page * limit],
                          'metadata': {'totalItems': len(rows) + len(self.hidden), 'page': page}}, headers=self.headers)
         if path.startswith('/api/v2/maps/hash/'):
-            song = self._song(parts[5])
+            song = self._song(parts[5], realm)
             if song is None:
                 raise urllib.error.HTTPError(req.full_url, 404, 'nf', {}, io.BytesIO(b''))
             return Resp(song, headers=self.headers)
         if path.startswith('/api/v2/leaderboards/') and path.endswith('/scores'):
             lb = parts[4]
-            rows = [{**self._score(lb, self._scores_of(p['id'])[lb])['score'], 'rank': 1,
+            rows = [{**self._score(lb, self._scores_of(p['id'])[lb], realm)['score'], 'rank': 1,
                      'player': {'id': p['id'], 'name': p['name'], 'country': p.get('country', 'JP')}}
                     for p in self.players if lb in self._scores_of(p['id']) and p.get('country', 'JP') == q['scope'].upper()]
             rows.sort(key=lambda x: -x['pp'])
             return Resp({'data': rows[(page - 1) * limit: page * limit], 'metadata': {
                 'page': page, 'itemsPerPage': limit, 'totalItems': len(rows),
                 'totalPages': self.score_pages.get(lb, -(-len(rows) // limit))}}, headers=self.headers)
+        if path == '/api/v2/realms/2/pp-curve' and self.is_ranked(q.get('leaderboardId', '')) and q['leaderboardId'] not in self.no_curve:
+            c = [[a, v] for a, v in zip(*self.curve_of(q['leaderboardId']))]
+            return Resp({'curve': c[::-1], 'positiveModifierCurve': [[1, 9], [0, 0]], 'maxPP': 0, 'maxScore': 1000000}, headers=self.headers)
         raise urllib.error.HTTPError(req.full_url, 404, 'nf', {}, io.BytesIO(b''))
 
     def calls_to(self, suffix):

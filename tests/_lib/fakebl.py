@@ -107,7 +107,9 @@ class FakeBL:
         self.tags = {}        # leaderboard_id → BeatSaver のタグ（無ければ偶数・奇数で2通り）
         self.jds = {}         # leaderboard_id → リプレイの JD（無ければ jd_of の値）
         self.pp_scale = 1.0   # 返す PP の倍率（1 以外＝アプリの式と合わない BeatLeader のふり）
-        self.unranked = {}    # BeatLeader ではランクでない曲の自分のスコア {hash（小文字）: スコアの ID}（取得には出ず、1曲を引く口にだけ出る）
+        # BeatLeader ではランクでない曲の自分のスコア（取得には出ず、1曲を引く口にだけ出る）。{hash（小文字。両手の ExpertPlus）か
+        # (hash, モード, 難易度): スコアの ID か、応答に足す・変える項目の dict}
+        self.unranked = {}
 
     def rank_of(self, pid):
         return next(i for i, p in enumerate(self.players, 1) if p['id'] == pid)
@@ -177,10 +179,13 @@ class FakeBL:
         if path.startswith('/score/'):   # 1曲の自分のスコア（/score/{プレイヤー}/{hash}/{難易度}/{モード}）。無ければ 404
             pid, h, diff, mode = path.split('/')[2:]
             mine = {**{_hash(lb): _score_id(lb) for lb in self.my_scores}, **self.unranked} if pid == self.self_id else {}
-            if (diff, mode) != ('ExpertPlus', 'Standard') or h.lower() not in mine:
+            got = mine.get((h.lower(), mode, diff), mine.get(h.lower()) if (diff, mode) == ('ExpertPlus', 'Standard') else None)
+            if got is None:
                 raise urllib.error.HTTPError(req.full_url, 404, 'nf', {}, io.BytesIO(b''))
-            return Resp({'id': mine[h.lower()], 'replay': 'https://cdn.replays.beatleader.com/%d-%s-ExpertPlus-Standard-%s.bsor' % (
-                mine[h.lower()], pid, h.upper())})
+            got = got if isinstance(got, dict) else {'id': got}
+            res = {'id': 4242, 'accuracy': 0.9, 'timeset': '1690000000', 'lastTryTime': 1690000000, 'playCount': 3, 'modifiers': '', 'fullCombo': False,
+                   'missedNotes': 2, 'badCuts': 1, **got}   # 日時は文字で来ることがある（2026-12-16 に確かめた）
+            return Resp({**res, 'replay': 'https://cdn.replays.beatleader.com/%s-%s-ExpertPlus-Standard-%s.bsor' % (res['id'], pid, h.upper())})
         if path.startswith('/player/') and path.count('/') == 2:
             pid = path.split('/')[2]
             p = next((x for x in self.players if x['id'] == pid), None)

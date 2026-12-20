@@ -45,7 +45,7 @@ def fixer(conn, pid):
 
 def acc_pp(conn, lid, acc, source=None):
     """その譜面でその精度の PP（今の式・モディファイア無し）。譜面の評価が無い・精度が無ければ None。
-    ScoreSaber の DB（meta の source が 'ss'）は ScoreSaber の式（★だけで決まる。sspp.py）"""
+    ScoreSaber の DB（meta の source が 'ss'）は ScoreSaber の式（★と、あれば譜面の曲線で決まる。sspp.py）"""
     if not acc:
         return None
     lb = conn.execute('SELECT * FROM leaderboards WHERE leaderboard_id=?', (lid,)).fetchone()
@@ -219,8 +219,11 @@ def _one(store, run_id, at, preset, player_id, fix):
               プロフィールの増え（その日の分）と合わない（2026-11-18 に利用者が「計算が違う」と思った）ので分けて出す
     まとめ: gain（全部の新しい自己ベストを一度に入れた差）・day（このリストの曲を最後に伸ばした日 'YYYY-MM-DD'。無ければ None）・
     dayGain（その日に出した自己ベストを全部入れた差）・expected（出した時の見込み。Σ クリアの見込み × 見込み。クリアの見込みを
-    残していない前の記録は Σ 見込みで、expectedClear が False）・played（遊んだ曲の数）・checked（出力の後に取得して確かめたか）"""
+    残していない前の記録は Σ 見込みで、expectedClear が False）・played（遊んだ曲の数）・checked（出力の後に取得して確かめたか）。
+    ScoreSaber の枠を切り替えた（meta の realm_at。ss_refresh.py の _switch）より前の出力は、見込みが前の枠の PP なので、expGain・expected を
+    None にする（今の枠の結果と並べると比べられてしまう）。推定精度と、今の式で求め直す結果はそのまま"""
     conn = store.conn
+    old_pp = at < int(store.meta('realm_at') or 0)
     rows = conn.execute(
         'SELECT ri.leaderboard_id AS lid, ri.est_acc, ri.gain AS exp_gain, ri.reason, r.status, r.best_before, r.best_after, '
         'r.attempt_max, l.hash, l.song_name, l.difficulty, l.stars, s.acc AS cur_acc, s.pp AS cur_pp, s.timeset AS cur_ts '
@@ -246,7 +249,7 @@ def _one(store, run_id, at, preset, player_id, fix):
             set_at[lid] = r['cur_ts'] if same else _pb_time(conn, lid, acc)
         before = r['best_before'] if r['status'] else (reason.get('atExport') or {}).get('bestAcc')
         items.append({'id': lid, 'hash': r['hash'], 'song': r['song_name'], 'difficulty': r['difficulty'], 'stars': r['stars'],
-                      'status': status, 'est': r['est_acc'], 'expGain': r['exp_gain'], 'clear': reason.get('clear'), 'before': before,
+                      'status': status, 'est': r['est_acc'], 'expGain': None if old_pp else r['exp_gain'], 'clear': reason.get('clear'), 'before': before,
                       'acc': acc, 'pp': pp, 'contrib': gain(base, {lid: pp}) if lid in new else None, 'dayContrib': None})
         errs.append({'status': status, 'est_acc': r['est_acc'], 'best_after': r['best_after'], 'attempt_max': r['attempt_max']})
     # 最後に伸ばした日の分。比べる元はその日の始めの並び（出力がその日の途中なら出力の時の並び＝その日の分が出力からの分を超えない）
@@ -265,7 +268,7 @@ def _one(store, run_id, at, preset, player_id, fix):
     return {
         'preset': preset, 'exportedAt': at, 'counts': counts, 'estError': est_error(errs), 'items': items,
         'gain': gain(base, new), 'day': day, 'dayGain': day_gain,
-        'expected': sum((x['expGain'] or 0.0) * clear(x) for x in items), 'expectedClear': with_clear,
+        'expected': None if old_pp else sum((x['expGain'] or 0.0) * clear(x) for x in items), 'expectedClear': with_clear,
         'played': len(items) - counts['notPlayed'], 'checked': any(r['status'] for r in rows),
     }
 

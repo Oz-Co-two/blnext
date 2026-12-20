@@ -1,5 +1,6 @@
 // 画面の小道具
 import { applyEl } from './i18n.js';
+import { mark } from './player.js';
 
 /** innerHTML へ差し込む文字列は必ず通す（APIから来た曲名・プレイヤー名には記号やタグが入っていることがある）。
  *  文字だけなら textContent を使うのが一番安全 */
@@ -46,7 +47,9 @@ export function fmt(n, digits = 0){
  *  DOM に無いだけで片付けると、表を作っている途中で上限を超えた時に作ったばかりの画像まで外し、後で入れて見えても読まれず
  *  空の枠のままになった（2026-11-30。似ている人で共通曲の多い人を何人か選ぶと、次の表の上の方が空だった）。
  *  片付けの後は、残った数＋COVER_SWEEP を超えるまで次の片付けをしない（作ったばかりの画像が多くて片付けられない時に、
- *  作るたびに全部を見直さない） */
+ *  作るたびに全部を見直さない）。
+ *  返すのは画像を入れた枠（.coverBox）。手元（Beat Saber のフォルダ）にある曲には、枠の中に音を鳴らす ▶ が重なる（player.js の mark。作った時と
+ *  見えた時に付け、手元の曲の一覧が変わった時は、出ている枠を player.js が直す） */
 export const NO_COVER = '/icons/no-cover.svg';
 const COVER_MARGIN = '150px';
 const COVER_SWEEP = 500;
@@ -54,7 +57,7 @@ const COVER_KEEP_MS = 10000;
 let coverIO = null;
 let coverSweepAt = COVER_SWEEP;
 const coverWatched = new Map();   // 見張りの画像 → 見張りに入れた時刻（performance.now）
-function showCover(img){ coverWatched.delete(img); img.src = img.dataset.src; }
+function showCover(img){ coverWatched.delete(img); img.src = img.dataset.src; if(img.parentElement) mark(img.parentElement); }
 function watchCover(img){
   if(typeof IntersectionObserver !== 'function'){ showCover(img); return; }
   coverIO = coverIO || new IntersectionObserver(es => es.forEach(e => {
@@ -69,11 +72,12 @@ function watchCover(img){
   coverIO.observe(img);
 }
 export function songCover(hash){
-  const x = typeof hash === 'string' ? hash.toLowerCase() : '';
-  const url = /^[0-9a-f]{40}$/.test(x) ? '/cover/' + x + '.jpg' : NO_COVER;
+  const x = typeof hash === 'string' && /^[0-9a-f]{40}$/i.test(hash) ? hash.toLowerCase() : '';
+  const url = x ? '/cover/' + x + '.jpg' : NO_COVER;
   const img = h('img', {class: 'songCover', decoding: 'async', width: 64, height: 64, alt: '', draggable: 'false', dataset: {src: url},
     onerror: () => { if(!img.src.endsWith(NO_COVER)) img.src = NO_COVER; }});   // サーバーに届かなかった時も代わりの絵に
+  const box = h('span', {class: 'coverBox', dataset: {hash: x}}, img);
   if(url === NO_COVER) img.src = NO_COVER;
-  else watchCover(img);
-  return img;
+  else { watchCover(img); mark(box); }
+  return box;
 }

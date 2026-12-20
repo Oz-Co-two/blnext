@@ -4,6 +4,7 @@
 import time
 
 from conftest import many_improved, many_passed, since_export
+from fakerankwhy import ABOVE, ALL, fake_rank_why, person
 
 # ホームの本文（#main の子）の並び。欄は見出しの名前、横に並べる2つ（.grid2）は「 / 」でつなぐ。統計の公開の知らせ・PP のずれの警告は「知らせ」
 SECTIONS = """[...document.getElementById('main').children].map(e =>
@@ -58,6 +59,111 @@ def test_home_section_order(ui, monkeypatch):
     ui.open('home')
     assert home_order(ui) == [x for x in HOME_ORDER if x != '前回のプレイリストの結果']
     assert ui.layout_issues() == []
+
+
+BY = "document.querySelector('.chgCol[data-key=passedBy] > .chgBox')"
+WHY = "[...document.querySelectorAll('.rankWhy > p')].map(e=>e.textContent)"
+BOX = "[...%s.children].map(e=>e.className || e.tagName)" % BY
+
+
+def test_rank_why(ui, monkeypatch):
+    """国内順位が下がった理由（計算は unit/test_rank_why.py）: 「抜かれた人」の欄の枠の中にだけ、短く出す。一覧に人がいなければ「ありません」の代わりに出し
+    （範囲の外で抜かれたかもしれないので「ありません」はうそになる）、「〜位の中にはいません」は言い切れる時だけ。理由が無い時は今までどおり「ありません」"""
+    plain = "[...document.querySelector('.chgGrid').parentNode.children].map(e=>e.classList[0])"
+    ui.open('home')
+    assert ui.js("!!document.querySelector('.rankWhy')") is False and ui.js(BOX) == ['mute small'] and ui.js(plain) == ['cardHead', 'chgGrid']
+    assert ui.js(BY + '.textContent') == 'ありません'
+    # 範囲より上に入った分だけ（一番多い形）: 2行。「抜いた人」の欄は「ありません」のまま
+    fake_rank_why(ui.serve, monkeypatch, **ABOVE)
+    ui.open('home')
+    assert ui.js(WHY) == ['1,201〜1,500位の中にはいません', '1,201位より上に 2人入りました（1,340位 → 1,342位）']
+    assert ui.js(BOX) == ['rankWhy'] and ui.js(plain) == ['cardHead', 'chgGrid'] and ui.js("document.querySelectorAll('.rankWhy').length") == 1
+    assert ui.js("document.querySelector('.chgCol[data-key=passed] > .chgBox').textContent") == 'ありません'
+    assert ui.js("[...document.querySelectorAll('.rankWhy > p')].map(e=>e.title)")[1].endswith(' の更新で下がった分です')
+    # 範囲の中にいないと言い切れない時（前の更新で新しく入った人がいるなど）は、その行を出さない
+    fake_rank_why(ui.serve, monkeypatch, **{**ABOVE, 'none': False})
+    ui.open('home')
+    assert ui.js(WHY) == ['1,201位より上に 2人入りました（1,340位 → 1,342位。取得しているのは 1,201〜1,500位）'] and ui.js(BOX) == ['rankWhy']
+    # 範囲の中に新しく入った人・抜き返された人も。順位と範囲は1か所だけ（名前の文しか無ければ、最後の行）。名前を省いた文は、指を置くと全員が出る
+    why = fake_rank_why(ui.serve, monkeypatch, **ALL)
+    ui.open('home')
+    new = why['inNew']
+    assert 'ありません' not in ui.js(BY + '.textContent') and 'いません' not in ui.js(BY + '.textContent')
+    assert ui.js(WHY) == ['1,201位より上に 2人入りました（1,340位 → 1,348位。取得しているのは 1,201〜1,500位）',
+                          '範囲の中に 5人入りました（1,206位 %s・1,279位 %s・1,280位 New Player 3 ほか2人）' % (new[0]['name'], new[1]['name']),
+                          '抜き返された人: 1,342位 Player Back']
+    tips = ui.js("[...document.querySelectorAll('.rankWhy > p')].map(e=>e.title)")
+    assert 'どちらかは分かりません' in tips[1] and '1,282位 New Player 5' in tips[1] and '抜き返された人は出ません' in tips[2]
+    assert ui.js('window.__xss') is None and ui.js("document.querySelectorAll('.rankWhy img').length") == 0
+    fake_rank_why(ui.serve, monkeypatch, to=1341, also=[person(1339, 'Player Also')])
+    ui.open('home')
+    assert ui.js(WHY) == ['ほかに抜かれた人: 1,339位 Player Also', '1,340位 → 1,341位。取得しているのは 1,201〜1,500位']
+    # 内訳が分からない時は1行だけ
+    fake_rank_why(ui.serve, monkeypatch)
+    ui.open('home')
+    assert ui.js(WHY) == ['だれに抜かれたかは分かりません（1,340位 → 1,343位。取得しているのは 1,201〜1,500位）'] and ui.js(BOX) == ['rankWhy']
+
+
+def test_rank_why_with_the_list(ui, monkeypatch):
+    """一覧に人がいる時は一覧の上（枠の中で一緒にスクロールし、枠の高さは伸ばした曲の枠とそろう）。狭い列・文字が最大でも折り返して全部読める"""
+    many_passed(ui.serve, monkeypatch)
+    many_improved(ui.serve, monkeypatch)
+    fake_rank_why(ui.serve, monkeypatch, **ALL)
+    for width, scale, col in ((1280, 100, 0), (960, 100, 0), (960, 100, 800), (1280, 145, 0), (960, 145, 0), (700, 100, 0)):
+        where = (width, scale, col)
+        ui.serve.SETTINGS.update({'ui_scale': scale, 'home_improved_width': col})
+        ui.resize(width)
+        ui.open('home')
+        assert ui.js(BOX) == ['rankWhy', 'chg'] and ui.js(BY + ".querySelectorAll('ul.chg > li').length") == 25, where
+        assert len(ui.js(WHY)) == 3 and ui.layout_issues() == [], where
+        fit = ui.js("(()=>{const b=%s, w=b.querySelector('.rankWhy'), r=w.getBoundingClientRect(), u=b.querySelector('ul').getBoundingClientRect();"
+                    "return {wide:w.scrollWidth<=w.clientWidth+1, above:r.bottom<=u.top+1, inside:r.right<=b.getBoundingClientRect().right+1, scroll:b.scrollHeight>b.clientHeight};})()" % BY)
+        assert fit == {'wide': True, 'above': True, 'inside': True, 'scroll': True}, where
+        tall = ui.js("[...document.querySelectorAll('.chgBox')].map(b=>Math.round(b.offsetHeight))")
+        if ui.js("getComputedStyle(document.querySelector('.chgGrid')).gridTemplateColumns.split(' ').length") == 3:
+            assert len(set(tall)) == 1, (where, tall)
+    # 範囲より上に入った分だけの時も、一覧に人がいれば範囲は文の中に入れる。内訳が分からない時は「ほかの動き」
+    fake_rank_why(ui.serve, monkeypatch, **{**ABOVE, 'none': False})
+    ui.open('home')
+    assert ui.js(WHY) == ['1,201位より上に 2人入りました（1,340位 → 1,342位。取得しているのは 1,201〜1,500位）']
+    fake_rank_why(ui.serve, monkeypatch)
+    ui.open('home')
+    assert ui.js(WHY) == ['1,340位 → 1,343位。取得しているのは 1,201〜1,500位なので、ほかの動きは分かりません'] and ui.js(BOX) == ['rankWhy', 'chg']
+
+
+def test_rank_why_in_english(ui, monkeypatch):
+    ui.serve.SETTINGS.update({'lang': 'en'})
+    fake_rank_why(ui.serve, monkeypatch, **ALL)
+    ui.open('home')
+    got = ui.js(WHY)
+    assert got[0] == '2 player(s) entered above #1,201 (#1,340 → #1,348; ranks fetched: #1,201–#1,500)' and got[2] == 'Passed you back: #1,342 Player Back'
+    assert got[1].startswith('5 player(s) entered the range (#1,206 ') and got[1].endswith(' and 2 more)')
+    fake_rank_why(ui.serve, monkeypatch)
+    ui.open('home')
+    assert ui.js(WHY) == ["The app can't tell who passed you (#1,340 → #1,343; ranks fetched: #1,201–#1,500)"]
+    fake_rank_why(ui.serve, monkeypatch, **ABOVE)
+    ui.open('home')
+    assert ui.js(WHY) == ['No one within #1,201–#1,500', '2 player(s) entered above #1,201 (#1,340 → #1,342)'] and 'None' not in ui.js(BY + '.textContent')
+    assert ui.layout_issues() == []
+
+
+def test_rank_why_from_the_data(ui):
+    """DB の取得の回から本物の計算で出る（作り物のデータの前の回から 3・4位の 2人を除いて、今の回で新しく入ったことにする。テストの後で戻す）"""
+    st = ui.serve.STORE
+    prev = st.q1('SELECT MAX(run_at) AS t FROM player_snapshots WHERE run_at<(SELECT MAX(run_at) FROM player_snapshots)')['t']
+    old = st.q('SELECT * FROM player_snapshots WHERE run_at=?', (prev,))
+    rank, n = ui.serve.views.home(st, ui.serve.SETTINGS)['me']['countryRank'], len(old)
+    names = [st.q1('SELECT name FROM players WHERE player_id=?', (r['player_id'],))['name'] for k in (3, 4) for r in old if r['country_rank'] == k]
+    try:
+        with st.tx():
+            st.conn.execute('DELETE FROM player_snapshots WHERE run_at=? AND country_rank IN (3, 4)', (prev,))
+            st.conn.execute('UPDATE player_snapshots SET country_rank=country_rank-2 WHERE run_at=? AND country_rank>4', (prev,))
+        ui.open('home')
+        assert ui.js(WHY) == ['範囲の中に 2人入りました（3位 %s・4位 %s）' % tuple(names), '%d位 → %d位。取得しているのは 1〜%d位' % (rank - 2, rank, n)]
+    finally:
+        with st.tx():
+            for r in old:
+                st.upsert('player_snapshots', r, ['run_at', 'player_id'])
 
 
 def test_review_table(ui):

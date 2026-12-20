@@ -61,10 +61,12 @@ class World:
         return sorted((p.split('/')[4], q['page']) for p, q in self.fss.calls if p.startswith(LIST + '/'))
 
     def lists(self):
-        return len(self.fss.calls_to(LIST))
+        return len(self.fss.lists())
 
     def my_sorts(self):
-        return {q['sort'] for q in self.fss.calls_to('/%s/scores' % self.fss.self_id)}
+        """自分のスコアの取り方（1日1回の確かめで★を見る1ページ＝ランク譜面の数を聞いた後の最初の物は除く）"""
+        sorts = [q['sort'] for q in self.fss.calls_to('/%s/scores' % self.fss.self_id)]
+        return set(sorts[1:] if len(self.fss.calls_to(LIST)) > self.lists() else sorts)
 
     def pool(self):
         """スコアを取った比較対象の人と取り方"""
@@ -102,7 +104,7 @@ def test_norm_map_has_the_same_rows_as_the_list():
     h = fss.song_hash('5003')
     rows = ssapi.norm_map(fss._song(h))
     assert rows[0] == ssapi.norm_leaderboard(fss._lb('5003')) and rows[0]['hash'] == h and rows[0]['mode'] == 'Standard'
-    assert [(r['leaderboard_id'], r['difficulty'], r['status']) for r in rows] == [('5003', 'ExpertPlus', 3), ('5050', 'Expert', 0)]
+    assert [(r['leaderboard_id'], r['difficulty'], r['status']) for r in rows] == [('5003', 'ExpertPlus', 3), ('5050', 'Expert', None)]
 
 
 class Answer:
@@ -140,14 +142,6 @@ def test_score_rows_are_the_same_from_both_apis():
         assert got == [('7010', ssapi.norm_score(x)[0])]
 
 
-def test_diff_items():
-    ranked = {('aa', 'Standard', 'Hard'): 5.0, ('bb', 'Standard', 'Hard'): 6.0}
-    rows = [{'hash': 'BB', 'mode': 'Standard', 'difficulty': 'Hard', 'stars': 6.5}, {'hash': 'cc', 'mode': 'Standard', 'difficulty': 'Hard', 'stars': 1}]
-    items = sd.diff_items(ranked, rows)
-    assert items == [['new', 'aa', 'Standard', 'Hard', 5.0], ['gone', 'cc', 'Standard', 'Hard', None], ['stars', 'bb', 'Standard', 'Hard', 6.0]]
-    assert [tuple(x[1:4]) for x in items] == sd.changes(ranked, rows) and json.loads(json.dumps(items)) == items
-
-
 # ---- 変わった曲だけ取る ----
 
 def test_new_songs_are_fetched_one_by_one(world):
@@ -169,17 +163,68 @@ def test_new_songs_are_fetched_one_by_one(world):
     assert w.songs() == [] and w.lists() == 0 and w.filled() == [] and w.my_sorts() == {'recent'}
 
 
-def test_changed_stars_are_fetched_one_by_one(world):
+def test_changed_stars_are_found_from_my_top_scores(world):
+    # ★の付け直し: 全曲データには前の枠の★しか無いので、自分の PP の上位1ページの譜面の★で気づき、一覧を全部取る
     w = world
-    w.fss.maps[30] = ('5030', 9.9, w.fss.maps[30][2])                     # 自分のスコアが無い譜面: 自分のスコアは取り直さない
+    w.fss.maps[30] = ('5030', 9.9, w.fss.maps[30][2])                     # 自分のスコアが無い譜面だけ: 気づかない（30日ごとに一覧を取る時に直る）
     w.next(1, 'e1')
-    assert w.songs() == [w.fss.song_hash('5030')] and w.lists() == 0 and w.my_sorts() == {'recent'} and w.pool() == set()
-    assert w.lb('5030')['stars'] == 9.9
-    w.fss.maps[2] = ('5002', 8.8, w.fss.maps[2][2])                       # 自分のスコアがある譜面: 全部取り直す
+    assert w.songs() == [] and w.lists() == 0 and w.my_sorts() == {'recent'} and w.pool() == set() and w.lb('5030')['stars'] == 6.0
+    top = [q for q in w.fss.calls_to('/%s/scores' % w.fss.self_id) if q['sort'] == 'top']
+    assert [q['page'] for q in top] == ['1']                              # 確かめは1ページだけ
+    lid = max(w.fss.my_scores, key=lambda x: w.fss._score(x, w.fss.my_scores[x])['score']['pp'])
+    i = next(k for k, m in enumerate(w.fss.maps) if m[0] == lid)
+    with w.sst.tx():
+        w.sst.conn.execute('UPDATE leaderboards SET pp_curve=?', ('[]',))
+    w.fss.maps[i] = (lid, 8.8, w.fss.maps[i][2])
     w.next(2, 'e2')
-    assert w.songs() == [w.fss.song_hash('5002')] and w.lists() == 0 and w.my_sorts() == {'top'} and w.filled() == []
-    assert {r['stars'] for r in w.sst.q("SELECT stars FROM scores WHERE leaderboard_id='5002'")} == {8.8}   # 比較対象のスコアの★も
-    assert w.lb('5002')['upload_time'] == 1500000000
+    assert w.songs() == [] and w.lists() == WHOLE and w.my_sorts() == {'top'} and w.filled() == []
+    assert {r['stars'] for r in w.sst.q('SELECT stars FROM scores WHERE leaderboard_id=?', (lid,))} == {8.8}   # 比較対象のスコアの★も
+    assert w.lb('5030')['stars'] == 9.9 and w.lb(lid)['upload_time'] == 1500000000
+    gone = {r['leaderboard_id'] for r in w.sst.q('SELECT leaderboard_id FROM leaderboards WHERE pp_curve IS NULL AND status=3')}
+    assert gone == {lid, '5030'}                                          # ★が変わった譜面の曲線だけ消える
+    w.next(3, 'e3')
+    assert w.lists() == 0 and w.sst.meta('maps_gap') is None
+
+
+def test_the_number_of_ranked_maps_is_watched(world):
+    # 全曲データに載らないランク譜面の増減: PPv3 のランク譜面の数が手元と合わなければ一覧を全部取る
+    w = world
+    w.fss.rank('5050', 7.5)
+    p = w.run(1)                                                          # 全曲データは前のまま
+    assert p['warnings'] == [] and w.songs() == [] and w.lists() == WHOLE and w.lb('5050')['status'] == 3
+    assert w.sst.meta('maps_gap') is None
+    w.next(2, 'e2')                                                       # 全曲データが追いついた
+    assert w.lists() == 0 and w.songs() == []
+    # 取り直しても数が合わない（一覧に出ない譜面がある）: 同じ食い違いで毎日取り直さない。食い違いが変わったらまた取る
+    w.fss.maps.append(('5060', 7.5, 1700000000))
+    w.fss.hidden.add('5060')
+    p = w.run(3)
+    assert codes(p) == ['ss-maps-incomplete'] and w.lists() == WHOLE and json.loads(w.sst.meta('maps_gap')) == [42, 41, []]
+    p = w.run(4)
+    assert p['warnings'] == [] and w.lists() == 0
+    w.fss.maps.append(('5061', 7.5, 1700000001))
+    w.fss.hidden.add('5061')
+    w.run(5)
+    assert w.lists() == WHOLE and json.loads(w.sst.meta('maps_gap')) == [43, 41, []]
+
+
+def test_watch_failure_does_not_stop_the_fetch(world):
+    # 数を聞けなかった: 何も変えず、次に確かめた時に
+    w = world
+    w.fss.rank('5050', 7.5)
+    real = w.fss.__class__.__call__
+
+    class Broken(w.fss.__class__):
+        def __call__(self, req, timeout):
+            if 'limit=1&' in req.full_url:
+                raise OSError('x')
+            return real(self, req, timeout)
+    w.fss.__class__ = Broken
+    p = w.run(1)
+    assert p['warnings'] == [] and w.lists() == 0 and w.lb('5050') is None and w.sst.meta('last_run_at') == str(T0 + DAY)
+    w.fss.__class__ = FakeSS
+    w.run(2)
+    assert w.lb('5050')['status'] == 3
 
 
 def test_unranked_map_is_removed(world):
@@ -197,7 +242,8 @@ def test_unranked_map_is_removed(world):
 
 
 def test_lasting_differences_are_not_asked_again(tmp_path, at):
-    # 全曲データには★があるのに ScoreSaber ではランクでない難易度（いつも残る違い）は、前に取った時からあれば聞かない。その★が変わったら聞く
+    # 全曲データではランクなのに ScoreSaber ではランクでない難易度（いつも残る違い）は、前に取った時からあれば聞かない。全曲データの ScoreSaber の
+    # ★は前の枠の物なので、★だけが変わっても聞かない
     w = World(tmp_path, at)
     w.fss.known.append('5070')
     w.next(1, 'e1', x5070=5.0)
@@ -207,24 +253,25 @@ def test_lasting_differences_are_not_asked_again(tmp_path, at):
     assert w.songs() == [w.fss.song_hash('5050')]
     w.next(3, 'e3', x5070=5.0)
     assert w.songs() == []
-    w.next(4, 'e4', x5070=5.5)
-    assert w.songs() == [w.fss.song_hash('5070')]
+    w.next(4, 'e4', x5070=5.5, x5003=1.1)
+    assert w.songs() == [] and w.lists() == 0
     w.next(5, 'e5')                                # 違いが解けた（全曲データが追いついた）: 聞かない
     assert w.songs() == [] and w.lists() == 0 and w.sst.meta_json('maps_diff') == []
 
 
-def test_data_of_the_previous_version(tmp_path, at):
-    # 前の版のデータ（違いの印だけで、並びが無い）: 印が同じなら何も聞かずに並びを覚え、違えば違いの全部の曲を聞く
-    w = World(tmp_path, at)
-    w.fss.known.append('5070')
-    w.next(1, 'e1', x5070=5.0)
-    w.sst.set_meta('maps_diff', None)
-    w.next(2, 'e2', x5070=5.0)
-    assert w.songs() == [] and w.lists() == 0 and [x[0] for x in w.sst.meta_json('maps_diff')] == ['new']
-    w.sst.set_meta('maps_diff', None)
+def test_rows_of_the_old_realm_are_not_ranked(world):
+    # 1曲を引いた応答には、PPv3 の枠に無い難易度が前の枠の行のまま混ざる（本物は★ 0。前の枠ではランクで★がある行も確かめる）: ランクとも★とも
+    # みなさない
+    w = world
+    w.fss.diffs['5051'] = ('5050', 7)
+    w.fss.old_only['5051'] = 4.4
     w.fss.rank('5050', 7.5)
-    w.next(3, 'e3', x5070=5.0)
-    assert w.songs() == sorted([w.fss.song_hash('5050'), w.fss.song_hash('5070')]) and w.lists() == 0 and w.lb('5050')['status'] == 3
+    h = w.fss.song_hash('5050')
+    rows = w.fss._song(h)['leaderboards']
+    assert [(r['realm']['realmId'], r['realm']['leaderboardStatus'], r['realm']['stars']) for r in rows] == [(2, 'RANKED', 7.5), (1, 'RANKED', 4.4)]
+    p = w.next(1, 'e1')
+    assert p['warnings'] == [] and w.songs() == [h] and w.lists() == 0 and w.lb('5050')['stars'] == 7.5 and w.lb('5051') is None
+    assert ssapi.norm_map(w.fss._song(h))[1] == {**ssapi.norm_map(w.fss._song(h))[1], 'status': None, 'stars': None, 'ranked_time': None}
 
 
 @pytest.mark.parametrize('why', ['404', 'offline', 'many'])
@@ -248,7 +295,7 @@ def test_falls_back_to_the_whole_list(world, why):
 def test_failed_fetch_is_tried_again(world):
     # 曲も一覧も取れなかった: 手元は変えず、印も覚えないので、次に確かめた時にもう一度取る
     w = world
-    before = {k: w.sst.meta(k) for k in ('maps_diff', 'maps_diff_sig', 'song_details_etag', 'maps_fetched_at')}
+    before = {k: w.sst.meta(k) for k in ('maps_diff', 'maps_gap', 'song_details_etag', 'maps_fetched_at')}
     w.fss.rank('5050', 7.5)
     w.fss.status_for.update({'/api/v2/maps/hash/' + w.fss.song_hash('5050'): 500, LIST: 500})
     p = w.next(1, 'e1')
@@ -272,14 +319,15 @@ def test_incomplete_list_is_completed_next_time(world):
     assert p['warnings'] == [] and w.songs() == [w.fss.song_hash('5050')] and w.lists() == 0 and w.lb('5050')['status'] == 3
 
 
-def test_whole_list_every_90_days(world):
-    # 変化が無くても一覧を全部取るのは 90日ごと（BeatLeader は 30日のまま）
+def test_whole_list_every_30_days(world):
+    # 変化が無くても一覧を全部取るのは 30日ごと（BeatLeader と同じ。自分の上位に無い譜面だけの★の付け直しはここで直る）
     w = world
-    for d in range(6, 90, 6):
+    w.fss.maps[30] = ('5030', 9.9, w.fss.maps[30][2])
+    for d in range(6, 30, 6):
         w.next(d, 'd%d' % d)
-        assert w.lists() == 0, d
-    w.next(90, 'd90')
-    assert w.lists() == WHOLE and w.sst.meta('maps_fetched_at') == str(T0 + 90 * DAY)
+        assert w.lists() == 0 and w.lb('5030')['stars'] == 6.0, d
+    w.next(30, 'd30')
+    assert w.lists() == WHOLE and w.sst.meta('maps_fetched_at') == str(T0 + 30 * DAY) and w.lb('5030')['stars'] == 9.9
 
 
 # ---- 新しいランク譜面の、比較対象のスコアを埋める ----

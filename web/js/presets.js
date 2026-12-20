@@ -5,17 +5,21 @@
 //  - 組のセット（ほかのセットと同じ曲を入れないセットどうし）で「作り直す」時に、組全部を交互に選び直すかを選ぶ小さな画面
 //  - アーカイブ（使わないセットをしまっておき、後で戻す。serve.py の presets/archive・presets/restore）の小さな画面
 //  - データの取り先（BeatLeader / ScoreSaber。セットごとの設定 source）の印と選ぶ欄（2026-12-09。ScoreSaber 対応の段階 2）
+//  - 課題曲リスト（セットとは別の物。practicelists.js）のタブは、プレイリストの画面の時だけ右に続けて並べる
 import { api } from './api.js';
 import { t, tf } from './i18n.js';
 import { h } from './util.js';
 import { toast } from './main.js';
+import * as pl from './practicelists.js';
 
 // diff: 難しさの段階 {levels: [{id, values, setName}], setSize}（core/settings.py の DIFFICULTY。status・settings/get が返す）
 // group: 組のセット（「ほかのセットと同じ曲を入れない」がオンのセットどうし）の id。交互に選ぶ順＝易しい順（serve.py の _group_ids）
 // archived: アーカイブしたセットの数（タブの並びの「アーカイブ」のボタン）
 // ss: ScoreSaber のプレイヤーの ID（空＝ScoreSaber を使わない。タブの印・セットを足す時の取り先の欄）
 // group は開いているセットの取り先の組（ScoreSaber のセットは ScoreSaber のセットどうし。serve.py の _group_ids）
-export const P = {list: [], active: null, diff: {levels: [], setSize: 5}, group: [], archived: 0, ss: ''};
+// practice: 課題曲リスト [{id, name, songs}]（タブの並び）・practiceArchived: アーカイブした課題曲リストの数・openPractice: プレイリストの画面で
+// 開いている課題曲リストの番号（null＝セットを開いている。アプリを閉じるまで覚える。active はそのまま＝ほかの画面は最後に開いたセットを使う）
+export const P = {list: [], active: null, diff: {levels: [], setSize: 5}, group: [], archived: 0, ss: '', practice: [], practiceArchived: 0, openPractice: null};
 
 const ERRORS = {
   'bad-name': '名前を1〜30文字で入れてください',
@@ -33,6 +37,7 @@ export async function load(){
   if(r.ok){
     P.list = r.presets || []; P.active = r.activePreset; if(r.difficulty) P.diff = r.difficulty; P.group = r.group || []; P.archived = r.archivedCount || 0;
     P.ss = r.ssPlayerId || '';
+    pl.take(r);
   }
   return P;
 }
@@ -78,78 +83,86 @@ export const current = () => P.list.find(p => p.id === P.active) || P.list[0] ||
 /** セットを開く（覚える） */
 export async function open(id){
   const r = await api('presets/open', {id});
-  if(r.ok) P.active = r.activePreset;
+  if(r.ok){ P.active = r.activePreset; P.openPractice = null; }
   return r.ok;
 }
 
-/** セットのタブ。onPick(id) で切り替え、「＋」でセットを足す（足したら onPick(新しい id)）。extra は右端に置く物。
- *  add=false なら「＋」と「アーカイブ」を出さない（アーカイブでセットを戻した・しまった時も onPick(開くセットの id)）。
- *  タブはドラッグか Alt+←→（Alt+↑↓ も。おすすめの一覧の曲と同じ作法）で並べ替えられる（presets/order。設定の presets の並び＝
- *  タブの並び・ホームの振り返りのタブの並び・全部のセットを書き込む順）。並べ替えはその場で描き直し、保存は後から送った順に届ける */
-export function tabs(onPick, extra = null, add = true){
-  const bar = h('div', {class: 'presetTabs', role: 'tablist', onkeydown: onKey, ondragover: dragOver, ondrop: drop});
-  const extraBox = extra ? h('span', {class: 'presetExtra'}, extra) : null;
-  const addBtn = add ? h('button', {class: 'presetTab add', title: t('ps.addTip', 'セットを足す（例: ワンセイバー用・曲数を変えた版）'),
-    onclick: () => addDialog(onPick)}, t('ps.addMark', '＋ '), t('ps.add', 'セットを足す')) : null;
-  let drag = null;   // ドラッグで動かしているセットの id
-  const many = () => P.list.length > 1;
-  const tab = p => h('button', {class: 'presetTab' + (p.id === P.active ? ' on' : ''), role: 'tab', dataset: {preset: p.id},
-    'aria-selected': p.id === P.active ? 'true' : 'false', draggable: many() ? 'true' : null,
-    title: many() ? t('ps.tabTip', 'ドラッグか Alt+←→ で並びを変えられます（ホームの振り返りのタブもこの並びになります）') : null,
-    ondragstart: e => {
-      drag = p.id;
-      e.currentTarget.classList.add('dragging');
-      if(e.dataTransfer){ e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', p.id); }
-    },
-    ondragend: dragEnd,
-    onclick: async () => { if(p.id === P.active) return; await open(p.id); onPick(p.id); }}, showMarks() ? srcMark(p.source) : null, p.name);
-  // null（「＋」・右端の物が無い時）は replaceChildren に渡すと "null" の文字になるので除く
-  const fill = () => bar.replaceChildren(...[h('span', {class: 'presetLbl mute small'}, t('ps.label', 'セット')), ...P.list.map(tab), addBtn,
-    add ? archiveTab(onPick) : null, extraBox].filter(Boolean));
-
-  function at(e){   // 指しているタブと、その右半分か
-    const b = e.target instanceof Element ? e.target.closest('.presetTab[data-preset]') : null;
+/** タブをドラッグか Alt+←→（Alt+↑↓ も。おすすめの一覧の曲と同じ作法）で並べ替えられるようにする。box はタブの入れ物、attr はタブの
+ *  data- の名前、ids() は今の並び（文字）、onOrder(ids, フォーカスを戻すタブの id か null) は並べ替えた後に呼ぶ。返り値はタブに付ける物 */
+export function sortTabs(box, attr, {ids, onOrder}){
+  const sel = `.presetTab[data-${attr}]`;
+  let drag = null;   // ドラッグで動かしているタブ
+  const at = e => {   // 指しているタブと、その右半分か
+    const b = e.target instanceof Element ? e.target.closest(sel) : null;
     if(!b) return null;
     const r = b.getBoundingClientRect();
     return {b, after: e.clientX > r.left + r.width / 2};
-  }
-  function clearDrop(){ bar.querySelectorAll('.dropBefore, .dropAfter').forEach(x => x.classList.remove('dropBefore', 'dropAfter')); }
-  function dragOver(e){
+  };
+  const clear = () => box.querySelectorAll('.dropBefore, .dropAfter').forEach(x => x.classList.remove('dropBefore', 'dropAfter'));
+  const end = () => {
+    drag = null;
+    clear();
+    box.querySelectorAll('.presetTab.dragging').forEach(x => x.classList.remove('dragging'));
+  };
+  const put = (next, focusId) => { if(next.join('\n') !== ids().join('\n')) onOrder(next, focusId); };
+  box.addEventListener('dragover', e => {
     const p = drag && at(e);
     if(!p) return;
     e.preventDefault();
     if(e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-    clearDrop();
-    if(p.b.dataset.preset !== drag) p.b.classList.add(p.after ? 'dropAfter' : 'dropBefore');
-  }
-  function drop(e){
+    clear();
+    if(p.b.dataset[attr] !== drag) p.b.classList.add(p.after ? 'dropAfter' : 'dropBefore');
+  });
+  box.addEventListener('drop', e => {
     const id = drag, p = id && at(e);
     if(!p) return;
     e.preventDefault();
-    dragEnd();
-    const ids = P.list.map(x => x.id).filter(x => x !== id);
-    const i = ids.indexOf(p.b.dataset.preset);
+    end();
+    const next = ids().filter(x => x !== id), i = next.indexOf(p.b.dataset[attr]);
     if(i < 0) return;   // 自分の上に落とした
-    ids.splice(i + (p.after ? 1 : 0), 0, id);
-    reorder(ids, null);
-  }
-  function dragEnd(){
-    drag = null;
-    clearDrop();
-    bar.querySelectorAll('.presetTab.dragging').forEach(x => x.classList.remove('dragging'));
-  }
-  function onKey(e){
-    const id = e.target instanceof Element && e.target.dataset ? e.target.dataset.preset : null;
+    next.splice(i + (p.after ? 1 : 0), 0, id);
+    put(next, null);
+  });
+  box.addEventListener('keydown', e => {
+    const id = e.target instanceof Element && e.target.dataset ? e.target.dataset[attr] : null;
     const dir = {ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1}[e.key];
-    if(!e.altKey || !dir || !id || !many()) return;
+    if(!e.altKey || !dir || !id || ids().length < 2) return;
     e.preventDefault();   // Alt+← はブラウザの「戻る」でもある
-    const ids = P.list.map(x => x.id), i = ids.indexOf(id), j = i + dir;
-    if(i < 0 || j < 0 || j >= ids.length) return;
-    [ids[i], ids[j]] = [ids[j], ids[i]];
-    reorder(ids, id);
-  }
+    const next = ids(), i = next.indexOf(id), j = i + dir;
+    if(i < 0 || j < 0 || j >= next.length) return;
+    [next[i], next[j]] = [next[j], next[i]];
+    put(next, id);
+  });
+  return id => ({dataset: {[attr]: id}, draggable: ids().length > 1 ? 'true' : null,
+    ondragstart: e => {
+      drag = id;
+      e.currentTarget.classList.add('dragging');
+      if(e.dataTransfer){ e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', id); }
+    },
+    ondragend: end});
+}
+
+/** セットのタブ。onPick(id) で切り替え、「＋」でセットを足す（足したら onPick(新しい id)）。extra は右端に置く物。
+ *  add=false なら「＋」と「アーカイブ」を出さない（アーカイブでセットを戻した・しまった時も onPick(開くセットの id)）。
+ *  practice=true（プレイリストの画面）なら、右に課題曲リストのタブを続ける（practicelists.js。開いた時も onPick()）。
+ *  タブは並べ替えられる（sortTabs。presets/order。設定の presets の並び＝
+ *  タブの並び・ホームの振り返りのタブの並び・全部のセットを書き込む順）。並べ替えはその場で描き直し、保存は後から送った順に届ける */
+export function tabs(onPick, extra = null, add = true, practice = false){
+  const bar = h('div', {class: 'presetTabs', role: 'tablist'});
+  const isOn = p => p.id === P.active && !(practice && P.openPractice != null);
+  const extraBox = extra ? h('span', {class: 'presetExtra'}, extra) : null;
+  const addBtn = add ? h('button', {class: 'presetTab add', title: t('ps.addTip', 'セットを足す（例: ワンセイバー用・曲数を変えた版）'),
+    onclick: () => addDialog(onPick)}, t('ps.addMark', '＋ '), t('ps.add', 'セットを足す')) : null;
+  const sorting = sortTabs(bar, 'preset', {ids: () => P.list.map(x => x.id), onOrder: reorder});
+  const tab = p => h('button', {class: 'presetTab' + (isOn(p) ? ' on' : ''), role: 'tab', ...sorting(p.id), 'aria-selected': isOn(p) ? 'true' : 'false',
+    title: P.list.length > 1 ? t('ps.tabTip', 'ドラッグか Alt+←→ で並びを変えられます（ホームの振り返りのタブもこの並びになります）') : null,
+    onclick: async () => { if(isOn(p)) return; await open(p.id); onPick(p.id); }}, showMarks() ? srcMark(p.source) : null, p.name);
+  const right = practice ? pl.tabs(onPick) : null;
+  // null（「＋」・右端の物が無い時）は replaceChildren に渡すと "null" の文字になるので除く
+  const fill = () => bar.replaceChildren(...[h('span', {class: 'presetLbl mute small'}, t('ps.label', 'セット')), ...P.list.map(tab), addBtn,
+    add ? archiveTab(onPick) : null, right, extraBox].filter(Boolean));
+
   function reorder(ids, focusId){
-    if(ids.join('\n') === P.list.map(x => x.id).join('\n')) return;
     P.list = ids.map(id => P.list.find(x => x.id === id));
     fill();
     if(focusId){ const b = bar.querySelector(`.presetTab[data-preset="${focusId}"]`); if(b) b.focus(); }
@@ -190,7 +203,7 @@ export function addDialog(onCreated){
   async function create(){
     const r = await api('presets/add', {name: name.value, copyFrom: cur && copy.checked ? cur.id : null, source: src.value()});
     if(!r.ok){ msg.textContent = presetErr(r.error); return; }
-    P.list = r.presets; P.active = r.id;
+    P.list = r.presets; P.active = r.id; P.openPractice = null;
     close();
     onCreated && onCreated(r.id);
   }
@@ -341,7 +354,7 @@ export function difficultySetDialog(onCreated){
       msg.textContent = DS_ERRORS[r.error] ? tf('ps.dsErr.' + r.error, DS_ERRORS[r.error], {names: r.key || ''}) : presetErr(r.error);
       return;
     }
-    P.list = r.presets; P.active = r.activePreset; P.group = r.group || P.group;
+    P.list = r.presets; P.active = r.activePreset; P.group = r.group || P.group; P.openPractice = null;
     close();
     onCreated && onCreated(r.activePreset, r.ids.length);
   }
@@ -395,18 +408,19 @@ export function rebuildDialog(onPick){
 
 // ---- アーカイブ（使わないセットをしまっておき、後で戻す。2026-11-27 の利用者の要望） ----
 // アーカイブしたセットは、タブ・全部のセットを書き込む・組のセット・ホームの振り返りに出ず、ほかのセットのリストに影響しない（serve.py）。
-// 条件・画像・作ったリスト・固定した曲は残り、戻すとタブの一番後ろに出て開く。ゲームに書き込んだプレイリストのファイルには触らない
+// 条件・画像・作ったリスト・固定した曲は残り、戻すとタブの一番後ろに出て開く。ゲームに書き込んだプレイリストのファイルには触らない。
+// 課題曲リストもここでしまう・戻す（practicelists.js の archivedPart。課題曲リストを使っていない人には出さない）
 const ARCHIVE_ERRORS = {
   'last-preset': 'ほかに使っているセットが無いので、アーカイブできません（セットは1つ以上要ります）',
   'too-many-presets': 'セットが10個あるので戻せません。使っていないセットをアーカイブするか消してから戻してください',
 };
 const archiveErr = code => ARCHIVE_ERRORS[code] ? t('ps.arErr.' + code, ARCHIVE_ERRORS[code]) : presetErr(code);
 
-/** タブの並びの「アーカイブ」のボタン（アーカイブしたセットの数も）。押すとアーカイブの小さな画面 */
+/** タブの並びの「アーカイブ」のボタン（アーカイブしたセットと課題曲リストの数も）。押すとアーカイブの小さな画面 */
 function archiveTab(onPick){
   const b = h('button', {class: 'presetArc', onclick: () => archiveDialog(onPick),
     title: t('ps.arTip', '使わないセットをしまっておき、後で戻せます（しまっている間は、ほかのセットのリストに影響しません）')},
-    t('ps.archive', 'アーカイブ'), P.archived ? h('span', {class: 'archN'}, String(P.archived)) : null);
+    t('ps.archive', 'アーカイブ'), P.archived + P.practiceArchived ? h('span', {class: 'archN'}, String(P.archived + P.practiceArchived)) : null);
   b._onPick = onPick;   // 数が変わった時に作り直す（take）
   return b;
 }
@@ -419,20 +433,21 @@ export async function archive(id){
 }
 export { archiveErr };
 
-/** アーカイブの小さな画面。上に「今開いているセットをアーカイブする」、下にアーカイブしたセット（新しい順）の「戻す」「消す」。
- *  しまった・戻した時は閉じて onPick(開くセットの id)。消した時は画面に残る */
+/** アーカイブの小さな画面。上に「今開いているセット（課題曲リストを開いている時はそのリスト）をアーカイブする」、下にアーカイブしたセット
+ *  （新しい順）の「戻す」「消す」。しまった・戻した時は閉じて onPick(開くセットの id)。消した時は画面に残る */
 export function archiveDialog(onPick){
   const close = () => { back.remove(); document.removeEventListener('keydown', onEsc); };
   const onEsc = e => { if(e.key === 'Escape') close(); };
   const msg = h('p', {class: 'err small', role: 'status'});
   const listBox = h('div', {class: 'arList'}, h('p', {class: 'mute small'}, t('ps.arLoading', '読み込んでいます…')));
   const head = h('h3', {class: 'arHead'});
-  const cur = current();
-  const lone = P.list.length <= 1;
+  const restored = name => toast(tf('ps.arBackDone', '「{name}」を戻しました', {name}), 'ok');
+  const pr = pl.current(), cur = pr || current();
+  const lone = !pr && P.list.length <= 1;
   const putBtn = h('button', {class: 'primary arPut', disabled: lone || !cur, onclick: async () => {
     putBtn.disabled = true;
-    const r = await archive(cur.id);
-    if(!r.ok){ putBtn.disabled = false; msg.textContent = archiveErr(r.error); return; }
+    const r = await (pr ? pl.archive(pr.id) : archive(cur.id));
+    if(!r.ok){ putBtn.disabled = false; msg.textContent = pr ? pl.errText(r.error) : archiveErr(r.error); return; }
     close();
     onPick && onPick(P.active);
     toast(tf('ps.arPutDone', '「{name}」をアーカイブしました。タブの「アーカイブ」から戻せます', {name: cur.name}), 'ok');
@@ -444,7 +459,7 @@ export function archiveDialog(onPick){
     h('p', {class: 'mute small'}, t('ps.arKeep', '条件・画像・作ったリスト・固定した曲はそのまま残ります。「戻す」とタブの一番後ろに出ます（作った時のリストのままで、今のデータで作り直すと変わる時は知らせが出ます）。ゲームに書き込んだプレイリストはそのまま残るので、要らなければゲームか BSManager で消してください。')),
     h('div', {class: 'arNow'}, putBtn,
       lone ? h('span', {class: 'mute small'}, t('ps.arLone', 'ほかに使っているセットが無いので、アーカイブできません')) : null),
-    head, listBox, msg,
+    head, listBox, pl.archivedPart({msg, onRestored: name => { close(); onPick && onPick(P.active); restored(name); }}), msg,
     h('div', {class: 'modalFoot'}, closeBtn));
   const back = h('div', {class: 'modalBack', onclick: e => { if(e.target === back) close(); }}, box);
   document.body.append(back);
@@ -464,30 +479,24 @@ export function archiveDialog(onPick){
   }
   function row(x){
     const facts = [x.level ? levelName(x.level) : t('ps.lv.customShort', 'カスタム'),
-      x.modes.map(m => t('mode.' + m, MODE_NAMES[m] || m)).join(t('ui.sep', '・')),
+      x.modes.map(modeName).join(t('ui.sep', '・')),
       tf('ps.arSize', '{n}曲', {n: x.playlistSize})];
     if(x.starMin || x.starMax) facts.push('★' + (x.starMin ? x.starMin : t('ps.arAuto', '自動')) + t('ui.range', '〜') + (x.starMax || ''));
-    let armed = null;
-    const del = h('button', {class: 'small danger arDel', onclick: async () => {
-      if(!armed){   // 2回押して消す（間違えて消さないように。設定画面の「このセットを消す」と同じ）
-        del.textContent = t('ps.arDelConfirm', 'もう一度押すと消します');
-        armed = setTimeout(() => { armed = null; del.textContent = t('ps.arDel', '消す'); }, 4000);
-        return;
-      }
-      clearTimeout(armed); armed = null;
+    const del = deleteButton('small danger arDel', t('ps.arDel', '消す'), async () => {
       const r = await api('presets/delete', {id: x.id});
       if(!r.ok){ msg.textContent = archiveErr(r.error); return; }
       take(r);
       msg.textContent = '';
       fillList(r.archived);
-    }}, t('ps.arDel', '消す'));
+    });
     const back_ = h('button', {class: 'small primary arBack', onclick: async () => {
       const r = await api('presets/restore', {id: x.id});
       if(!r.ok){ msg.textContent = archiveErr(r.error); return; }
       take(r);
+      P.openPractice = null;   // 戻したセットを開く
       close();
       onPick && onPick(P.active);
-      toast(tf('ps.arBackDone', '「{name}」を戻しました', {name: x.name}), 'ok');
+      restored(x.name);
     }}, t('ps.arBack', '戻す'));
     return h('li', {class: 'arItem', dataset: {preset: x.id}},
       h('div', {class: 'arInfo'},
@@ -499,5 +508,22 @@ export function archiveDialog(onPick){
   }
 }
 
+/** 2回押して消すボタン（間違えて消さないように。設定画面の「このセットを消す」と同じ）。onDelete は2回目に押した時に呼ぶ */
+export function deleteButton(cls, label, onDelete){
+  let armed = null;
+  const b = h('button', {class: cls, onclick: async () => {
+    if(!armed){
+      b.textContent = t('ps.arDelConfirm', 'もう一度押すと消します');
+      armed = setTimeout(() => { armed = null; b.textContent = label; }, 4000);
+      return;
+    }
+    clearTimeout(armed); armed = null;
+    await onDelete();
+  }}, label);
+  return b;
+}
+
 const MODE_NAMES = {Standard: '両手', OneSaber: 'ワンセイバー'};
-const md = sec => new Date(sec * 1000).toLocaleDateString('ja-JP', {year: 'numeric', month: 'numeric', day: 'numeric'});
+/** モードの名前（両手・ワンセイバー。ほかは BeatLeader の名前のまま） */
+export const modeName = m => t('mode.' + m, MODE_NAMES[m] || m);
+export const md = sec => new Date(sec * 1000).toLocaleDateString('ja-JP', {year: 'numeric', month: 'numeric', day: 'numeric'});

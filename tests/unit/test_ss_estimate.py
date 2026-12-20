@@ -42,16 +42,42 @@ def build(tmp_path, fss=None, **settings):
 
 # ---- 式 ----
 
-def test_curve_and_pp():
-    assert sspp.curve_value(0.95) == 1.0 and sspp.curve_value(1.0) == pytest.approx(5.367394282890631)
-    assert sspp.curve_value(0.0) == 0 and sspp.curve_value(1.2) == sspp.CURVE[-1][1]
-    assert sspp.curve_value(0.915) == pytest.approx((0.8488375988124467 + 0.8728710341448851) / 2)   # 点の間は直線
-    assert sspp.pp(0.95, 5.0) == pytest.approx(5 * sspp.PP_PER_STAR)
+def test_standard_curve_and_pp():
+    # 95% は★に依らず 1 で、そこまではどの★でも同じ。その上は★で違う（★が高いほど低い）。0% は 0・範囲の外は端の値
+    for stars in (0.2, 3.0, 6.5, 12.8, 14.5, 20):
+        assert sspp.curve_value(0.95, stars) == pytest.approx(1.0, abs=1e-3)
+        assert sspp.curve_value(0, stars) == 0 and sspp.curve_value(1.2, stars) == sspp.curve_value(1.0, stars)
+        xs = [sspp.curve_value(a / 1000, stars) for a in range(1, 1001)]
+        assert all(a < b for a, b in zip(xs, xs[1:]))                       # 精度が上がれば必ず増える
+    for acc in (0.5, 0.8, 0.9, 0.94):
+        assert sspp.curve_value(acc, 3.0) == sspp.curve_value(acc, 11.0)
+    assert sspp.curve_value(0.99, 3.0) > sspp.curve_value(0.99, 7.0) and sspp.curve_value(0.9, 14.5) > sspp.curve_value(0.9, 12.0)
+    # 精度でも★でも、節の間は直線
+    i, j = sspp.ACCS.index(0.91), sspp.STARS.index(6)
+    a, b = sspp.TABLE[j][i], sspp.TABLE[j][i + 1]
+    assert sspp.curve_value(0.915, 6) == pytest.approx((a + b) / 2)
+    k = sspp.ACCS.index(0.99)
+    assert sspp.curve_value(0.99, 6.25) == pytest.approx((sspp.TABLE[j][k] + sspp.TABLE[j + 1][k]) / 2)
+    assert sspp.pp(0.95, 5.0) == pytest.approx(5 * sspp.PP_PER_STAR, rel=1e-3)
     f = sspp.pp_func(6.5)
     for a in (0.5, 0.7, 0.88853, 0.97, 0.999):
         assert f(a) == pytest.approx(sspp.pp(a, 6.5))
-    assert f(0) == 0 and sspp.pp(0.9, 0) == 0
-    assert sspp.pp(0.5, 4.0) == pytest.approx(4 * sspp.PP_PER_STAR * 0.18223233667439062 * 0.5 / 0.6)   # 60% より下も直線
+    assert f(0) == 0 and sspp.pp(0.9, 0) == 0 and sspp.pp_func(None)(0.9) == 0
+
+
+def test_curve_of_the_map():
+    # 譜面の曲線があればそれを使う。決まった節に間引いても元の曲線とほとんど同じ・読めない物と「曲線が無い」の印は無い物として標準の曲線
+    points = sorted([(a / 1000, (a / 1000) ** 3) for a in range(0, 1001)])
+    lb = {'stars': 8.0, 'pp_curve': sspp.thin(points)}
+    for acc in (0.6, 0.943, 0.9512, 0.97, 0.9871, 1.0):
+        assert sspp.pp_from_row(acc, lb) == pytest.approx(8 * sspp.PP_PER_STAR * acc ** 3, rel=2e-3 if acc > 0.94 else 0.05)
+        assert sspp.pp_func_of_row(lb)(acc) == sspp.pp_from_row(acc, lb)
+    plain = {'stars': 8.0}
+    for bad in (None, '', '[]', 'x', '[1,2]'):
+        assert sspp.curve_of({**plain, 'pp_curve': bad}) is None
+        assert sspp.pp_from_row(0.97, {**plain, 'pp_curve': bad}) == sspp.pp(0.97, 8.0) == sspp.pp_from_row(0.97, plain)
+    # 式で API と同じ値にできる所: 譜面の曲線があるか、どの譜面でも曲線が同じ精度・★
+    assert sspp.exact(0.99, lb) and sspp.exact(0.95, plain) and not sspp.exact(0.951, plain) and not sspp.exact(0.9, {'stars': 13.5})
 
 
 # ---- 推定 ----

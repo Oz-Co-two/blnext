@@ -6,8 +6,12 @@ import shutil
 from dataclasses import dataclass
 
 import vislib
+from fakebeatsaver import fake_beatsaver
+from fakesongs import first_songs, pause_at, press_play, put_songs
 from fakebs import fake_installs
+from fakerankwhy import ABOVE, fake_rank_why
 from fakereplays import fake_replays
+from practicedata import practice_files, practice_saver, song_list, unranked_list
 
 SCREENS = ('home', 'recommend', 'similar', 'settings', 'guide')
 WIDTHS = (960, 1280, 1600)
@@ -52,6 +56,49 @@ def manual_order(a):
     """今のリストを基本の並びの逆に並べる（画面の「見出しで並べ替え・ドラッグ」と同じ API）"""
     r = a.serve._api_recommend({})
     a.serve._api_recommend_order({'ids': [c['leaderboard_id'] for c in r['items']][::-1]})
+
+
+def practice_list(a, _mp=None, tab=True):
+    """課題曲リストを2つ（長い名前の空のリストも）作り、1つ目に曲を入れて一部に「毎回必ず入れる」を付け、プレイリストの画面でそのタブを開く"""
+    p = a.serve.PRACTICE
+    with a.serve.STORE.tx() as t:   # リストの番号がファイル名に入るので、撮るたびに 1 から
+        t.conn.execute("DELETE FROM sqlite_sequence WHERE name LIKE 'practice%'")
+    lid = p.create('練習したい曲')
+    p.save(p.create('とても長い名前の課題曲リストのテスト_ABCDEFGH'), {'diffs': 'one'})
+    p.save(lid, {'size': 6, 'pick': 'mix', 'diffs': 'one'})
+    p.add(lid, [('bl', 'LB%03d' % i) for i in (3, 5, 8, 12, 16, 20, 24, 28, 32)])
+    p.always(lid, p.state(lid)['songs'][0]['song'], True)
+    a.open('recommend')
+    if tab:
+        a.click_sel('.practiceTabs .presetTab', index=0)
+        a.until("!!document.querySelector('.prNow .recItem')")
+
+
+def collect(a, button, ready):
+    """開いている課題曲リストの「集めた曲」の、曲をまとめて集めるボタンを押して待つ"""
+    a.click_sel('.prCollect ' + button)
+    a.until(ready)
+
+
+def open_songs_only(a):
+    """難易度を決めない課題曲リストを開く"""
+    with a.serve.STORE.tx() as t:
+        t.conn.execute("DELETE FROM sqlite_sequence WHERE name LIKE 'practice%'")
+    song_list(a)
+    a.open('recommend')
+    a.click_sel('.practiceTabs .presetTab', index=0)
+    a.until("!!document.querySelector('.prNow .recItem')")
+
+
+def open_unranked(a):
+    """ランク外の曲のある課題曲リストを開いて、1曲目を開く"""
+    with a.serve.STORE.tx() as t:
+        t.conn.execute("DELETE FROM sqlite_sequence WHERE name LIKE 'practice%'")
+    unranked_list(a)
+    a.open('recommend')
+    a.click_sel('.practiceTabs .presetTab', index=0)
+    a.click_sel('.prNow .recRow:not(.head) .songName', index=0)
+    a.until("!!document.querySelector('.prNow .replayLine') && !document.querySelector('.rpTo[data-state=wait]')")
 
 
 def archive_presets(a, _mp=None):
@@ -219,6 +266,8 @@ SHOTS = [Shot(f'{s}_{w}', s, w, title=f'{TITLES[s]}（幅{w}）') for s in SCREE
          prep=lambda a, mp: (add_presets(a), a.open('settings'))),
     Shot('home_presets_1280', 'home', 1280, title='ホーム: 振り返りがセットごと',
          prep=lambda a, mp: (a.serve._api_export({'preset': add_presets(a)}), a.open('home'))),
+    Shot('home_rankWhy_1280', 'home', 1280, title='ホーム: 「抜かれた人」の欄の、国内順位が下がった理由',
+         prep=lambda a, mp: (fake_rank_why(a.serve, mp, **ABOVE), a.open('home'))),
     Shot('recommend_diffSets_1280', 'recommend', 1280, title='プレイリスト: 難しさ違いのセットが3つ（着実を開いた）',
          prep=lambda a, mp: (add_diff_sets(a), a.open('recommend'))),
     Shot('recommend_custom_1280', 'recommend', 1280, title='プレイリスト: 難しさがカスタム（pass の上限は95%点）',
@@ -279,8 +328,39 @@ SHOTS = [Shot(f'{s}_{w}', s, w, title=f'{TITLES[s]}（幅{w}）') for s in SCREE
          prep=lambda a, mp: (refreshing(a, mp, ss=False), a.click_sel('#refreshBtn'), a.until("!!document.querySelector('#strip.on .refMeter')"))),
     Shot('home_refreshBoth_1280', 'home', 1280, full=False, title='取得の途中の上の帯（BeatLeader と ScoreSaber）',
          prep=lambda a, mp: (refreshing(a, mp), a.click_sel('#refreshBtn'), a.until("!!document.querySelector('#strip.on .refMeter.both')"))),
+    # 手元にある曲の音（v2.1.0）: 画像の ▶ と、曲を鳴らす下の操作の帯（止めて位置を決めた所）
+    Shot('recommend_player_1280', 'recommend', 1280, full=False, title='プレイリスト: 手元にある曲の ▶ と、鳴らしている曲の操作の帯',
+         prep=lambda a, mp: (put_songs(a, first_songs(a)), a.open('recommend'), press_play(a, '#main'), pause_at(a, 20))),
     Shot('home_ssFetch_1280', 'home', 1280, full=False, title='ScoreSaber の準備: 取得の途中（BeatLeader と ScoreSaber の進み具合）',
          prep=ss_fetching),
+    # 課題曲リスト（v2.1.0）: 開いた所（1曲を開いて「自分のリプレイ」の行）・曲を押して「課題曲に入れる」を開いた所
+    Shot('recommend_practice_1280', 'recommend', 1280, title='プレイリスト: 課題曲リスト（今回のプレイリスト・集めた曲・選び方）',
+         prep=lambda a, mp: (fake_replays(a.serve, mp), practice_list(a), a.click_sel('.prNow .recRow:not(.head) .songName', index=1),
+                             a.until("!!document.querySelector('.prNow .replayLine') && !document.querySelector('.rpTo[data-state=wait]')"))),
+    Shot('recommend_practiceAdd_1280', 'recommend', 1280, full=False, title='プレイリスト: 「課題曲に入れる」の送り先を選ぶ小さな画面',
+         prep=lambda a, mp: (practice_list(a, tab=False), a.click_sel('.recList .recRow:not(.head) .songName', index=0), a.click_sel('.prAdd'),
+                             a.until("document.querySelectorAll('.prDest .prDests li').length===2"))),
+    # 曲を集める小さな画面（ゲームのプレイリストの一覧・絞った結果・探した結果）と、ランク外の曲のあるリスト
+    Shot('recommend_practiceImport_1280', 'recommend', 1280, full=False, title='課題曲リスト: ゲームのプレイリストの一覧',
+         prep=lambda a, mp: (practice_files(a), practice_list(a), collect(a, '.prFromFile', "document.querySelectorAll('.prFile').length===5"))),
+    Shot('recommend_practiceImportPick_1280', 'recommend', 1280, full=False, title='課題曲リスト: ゲームのプレイリストから取り込む曲を絞った（ランク外の曲も）',
+         prep=lambda a, mp: (practice_files(a), fake_beatsaver(a.serve, mp, practice_saver()), practice_list(a),
+                             collect(a, '.prFromFile', "!!document.querySelector('.prFile')"), a.click_sel('.prFile', text='ランク外の曲が多い'),
+                             a.until("!!document.querySelector('.prPut')"))),
+    Shot('recommend_practiceFind_1280', 'recommend', 1280, full=False, title='課題曲リスト: マッパー・曲名で探した',
+         prep=lambda a, mp: (practice_list(a), collect(a, '.prFind', "!!document.querySelector('.prQuery')"),
+                             a.js("document.querySelector('.prQuery').value='song lb01'; true"), a.click_sel('.prGo'),
+                             a.until("document.querySelectorAll('.prPickSong').length>5"))),
+    Shot('recommend_practiceUnranked_1280', 'recommend', 1280, title='課題曲リスト: ランク外の曲（聞いた記録・作った後に伸ばした印）',
+         prep=lambda a, mp: (fake_replays(a.serve, mp), open_unranked(a))),
+    # 難易度を決めない（曲だけの）リスト: 開いた所・取り込む曲を絞る所
+    Shot('recommend_practiceSongs_1280', 'recommend', 1280, title='課題曲リスト: 難易度を決めない（曲だけの）リスト',
+         prep=lambda a, mp: (fake_replays(a.serve, mp), open_songs_only(a), a.click_sel('.prNow .recRow:not(.head) .songName', index=0),
+                             a.until("!!document.querySelector('.prNow .replayLine') && !document.querySelector('.rpTo[data-state=wait]')"))),
+    Shot('recommend_practiceSongsImport_1280', 'recommend', 1280, full=False, title='課題曲リスト: 難易度を決めないリストに、ゲームのプレイリストから取り込む曲を絞った',
+         prep=lambda a, mp: (practice_files(a), fake_beatsaver(a.serve, mp, practice_saver()), open_songs_only(a),
+                             collect(a, '.prFromFile', "!!document.querySelector('.prFile')"), a.click_sel('.prFile', text='ランク外の曲が多い'),
+                             a.until("!!document.querySelector('.prPut')"))),
     # 表示言語（2026-12-13）: 言語パックの小さな画面（置いたパック ko＝訳が少しと使えない訳）と、英語の画面
     Shot('settings_langPack_1280', 'settings', 1280, full=False, title='設定: 言語パックの小さな画面（日本語・English・置いたパック）',
          prep=lambda a, mp: (lang_pack(a), a.open('settings'), a.click_sel('#langPackBtn'),

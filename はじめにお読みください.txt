@@ -24,13 +24,20 @@ beatleader.com にログイン → 設定の Scores → Score history の Public
 オンにすると、挑戦の回数や失敗した記録、遊んだ日時をほかの人も見られるようになります。順位や PP は変わりません。
 非公開のままだと、プレイリストを作る・出すたびに警告が出ます（設定の「通信」にある「統計が非公開の時に警告する」で止められます）。
 
+■ 課題曲リストと曲の再生
+練習したい曲・好きな曲などを自分で集めておき、その中から毎回プレイリストを作る「課題曲リスト」も作れます（点を取るためのプレイリストとは別の物です。課題曲で遊んだ日も、そちらのクールダウンには数えます）。
+プレイリストの画面のタブの並びの「＋ 課題曲リスト」で作り、曲は「ゲームのプレイリストから…」などでまとめて集めるか、曲を押して「課題曲に入れる」で1曲ずつ集めます。
+ゲームの中のプレイリスト名の頭には「[MY]」が付きます。
+Beat Saber のフォルダに入っている曲は、曲の画像の ▶ を押すと、アプリの中で再生できます。
+詳しくは、アプリの上の「使い方」にあります。
+
 ■ ScoreSaber も使う（使う人だけ）
 BeatLeader に加えて、ScoreSaber のデータでもプレイリストを作れます（BeatLeader のプレイヤーを選んでいることが前提です）。
 新しい版にして初めて起動した時に、一度だけ「ScoreSaber も使いますか？」と聞きます（「準備する」で下の 2. から始まります）。
 1. ホームの見出しの右の「ScoreSaber も使う」を押します（初回の準備の最後の「ScoreSaber も使う」、
    設定の「ScoreSaber のプレイヤー」の「ScoreSaber の準備を開く」からも同じ画面が開きます）。
 2. 「BeatLeader の自分から探す」か、名前か ID で「探す」→ 自分の行の「この人です」を押します。
-   データの取得が始まります（BeatLeader と一緒に ScoreSaber からも取ります。初回は 2 分ほど）。その後は「更新」で両方を取ります。
+   データの取得が始まります（BeatLeader と一緒に ScoreSaber からも取ります。初回は 3〜5 分ほど）。その後は「更新」で両方を取ります。
 3. ScoreSaber のデータの難しさ違いの 3 つのプレイリスト（着実・標準・チャレンジング）ができるので、
    「Beat Saber に書き込む」か「ワンクリックで入れる」でゲームに入れます。BeatLeader のセットと設定はそのままです。
    ゲームの中のプレイリスト名の頭には「[BL]」「[SS]」が付きます（BeatLeader のプレイリストも、書き出すと頭に [BL] が付きます）。
@@ -45,8 +52,10 @@ ScoreSaber には挑戦の記録と acc / pass / tech の評価が無いので�
 
 ■ データの場所
 設定と取得したデータは、blnext.exe の隣の config・data・logs・exports に置きます。インストーラーはありません。消す時はフォルダごと消してください。
-通信するのは、BeatLeader（公開 API にプレイヤーの ID を送ります。自己ベストのリプレイの先頭も読みます）・ScoreSaber（ScoreSaber のプレイヤーを選んだ時だけ。公開 API にプレイヤーの ID を送ります）・BeatSaver の CDN（曲の画像）・jsDelivr（ランク譜面の変化を確かめる公開のファイル）・GitHub（新しい版の確認と更新のダウンロード）だけで、あなたのデータをどこかへ送ることはしません。
-曲を押した時は、その曲の自分のスコアとリプレイがあるかを、ScoreSaber（使う人だけ）と、手元に無い曲は BeatLeader にも 1 曲分だけ聞きます。
+通信するのは、BeatLeader（公開 API にプレイヤーの ID を送ります。自己ベストのリプレイの先頭も読みます）・ScoreSaber（ScoreSaber のプレイヤーを選んだ時だけ。公開 API にプレイヤーの ID を送ります）・BeatSaver（曲の画像と、課題曲リストにゲームのプレイリストを取り込む時に、手元に無い曲の名前と難易度。送るのは曲のハッシュだけ）・jsDelivr（ランク譜面の変化を確かめる公開のファイル）・GitHub（新しい版の確認と更新のダウンロード）だけで、あなたのデータをどこかへ送ることはしません。
+手元にある曲を再生できるように、Beat Saber のフォルダの曲（CustomLevels）と、Mod の SongCore が作る曲の表（UserData の SongHashData.dat）を読みます（読むだけで変えず、外へ送りません。曲のダウンロードもしません）。
+曲を押した時は、その曲の自分のスコアとリプレイがあるかを、ScoreSaber（使う人だけ）と、手元に無い曲は BeatLeader にも 1 曲分だけ聞きます。課題曲リストにランク外の曲を入れている時は、データの更新の最後に、今回のプレイリストと、最後にゲームに入れた中身にあるランク外の曲の自分の記録も BeatLeader に聞きます。
+課題曲リストで「ゲームのプレイリストから…」を押した時だけ、Beat Saber のフォルダの Playlists にあるプレイリストと、ゲームの中でお気に入りにした曲（ゲームのファイル PlayerData.dat の、お気に入りの所だけ）を読みます（読むだけで変えません）。成績など、ほかの記録は使いません。
 
 ■ 困った時・不具合の報告
 - blnext.exe をもう一度開くと、開いている窓が前に出ます（同じフォルダの blnext は 1 つしか開けません）。
@@ -95,13 +104,22 @@ When it is on, other people can also see your number of attempts, failed plays a
 While it stays private, a warning appears each time you make or export playlists (turn it off with "Warn when stats are private"
 under "Network" in Settings).
 
+* Practice lists and playing songs
+You can also make practice lists: collect songs yourself (songs to practice, favorites and so on), and a playlist is made from them each
+time (they are separate from the playlists for gaining PP, but days you play a practice song still count toward their cooldown).
+Create one with "+ Practice list" in the row of tabs on the Playlists screen. Collect several songs at once with "From a playlist in the
+game…" and so on, or one by one by clicking a song and pressing "Add to practice list".
+Their playlist names in the game start with "[MY]".
+For songs in your Beat Saber folder, click the ▶ on the song image to play them in the app.
+See "Guide" at the top of the app for details.
+
 * Using ScoreSaber too (only if you want)
 Besides BeatLeader, the app can also make playlists from ScoreSaber data (you need to have chosen your BeatLeader player first).
 The first time you start a new version, it asks "Use ScoreSaber too?" once ("Set up" starts at step 2 below).
 1. Press "Use ScoreSaber too" to the right of the Home heading (the same window also opens from "Use ScoreSaber too" at the end of
    the first-time setup and from "Open ScoreSaber setup" under "ScoreSaber player" in Settings).
 2. Press "Find me from BeatLeader", or "Search" by name or ID → press "That's me" in your row.
-   Fetching starts (ScoreSaber together with BeatLeader; about 2 minutes the first time). After that, "Refresh" fetches both.
+   Fetching starts (ScoreSaber together with BeatLeader; 3 to 5 minutes the first time). After that, "Refresh" fetches both.
 3. Three playlists at different difficulty levels (Steady, Balanced, Challenging) are made from ScoreSaber data;
    put them in the game with "Write to Beat Saber" or "One-click install". Your BeatLeader presets and settings are left as they are.
    Playlist names in the game start with "[BL]" or "[SS]" (BeatLeader playlists also get [BL] at the start when written).
@@ -123,10 +141,18 @@ The full README in English: https://github.com/Oz-Co-two/blnext/blob/master/READ
 Settings and fetched data are kept in config, data, logs and exports next to blnext.exe. There is no installer; to remove the app,
 delete the folder.
 The app only talks to BeatLeader (it sends your player ID to the public API and also reads the start of your PB replays), ScoreSaber
-(only if you choose a ScoreSaber player; it sends your player ID to the public API), BeatSaver's CDN (song images), jsDelivr (a public
-file used to check for ranked map changes) and GitHub (checking for and downloading new versions). It never sends your data anywhere else.
+(only if you choose a ScoreSaber player; it sends your player ID to the public API), BeatSaver (song images, and the names and
+difficulties of songs not in your fetched data when you import a playlist from the game into a practice list; only the song hashes are
+sent), jsDelivr (a public file used to check for ranked map changes) and GitHub (checking for and downloading new versions). It never
+sends your data anywhere else.
+To play songs you already have, the app reads the songs in your Beat Saber folder (CustomLevels) and the song table made by the
+SongCore mod (SongHashData.dat in UserData). It never changes them, sends them anywhere or downloads songs.
 When you click a song, the app asks ScoreSaber (if you use it), and BeatLeader too for maps not in your fetched data, whether you have
-a score and a replay for that one map.
+a score and a replay for that one map. If a practice list contains unranked songs, the app also asks BeatLeader at the end of a refresh
+for your records on the unranked songs in the current playlist and in what you last put in the game.
+Only when you press "From a playlist in the game…" in a practice list does the app read the playlists in Playlists in your Beat Saber
+folder and the songs you marked as favorites in the game (only the favorites in the game's PlayerData.dat). It never changes them, and it
+does not use other records such as your scores.
 
 * Troubleshooting and reporting problems
 - Opening blnext.exe again brings the open window to the front (only one blnext from the same folder can be open).

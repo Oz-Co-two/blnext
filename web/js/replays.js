@@ -1,7 +1,8 @@
 // 曲を押した時に出す「自分のリプレイ: [BeatLeader で見る] [ScoreSaber で見る]」の行（2026-12-16 の利用者の要望「曲をクリックしたら BL と SS の
 // リプレイを開けるようなリンクを用意して欲しい」）。プレイリストの画面の開いた欄・ホームの「自分が伸ばした曲」と「前回のプレイリストの結果」・
 // 似ている人の画面の共通曲の表で使う。見られるかは serve.py の replay/find が調べ（core/fetch/my_replay.py。要る時は相手の API に聞く）、
-// 開くのは open/replay（どちらも、送るのは取り先と譜面の ID だけ。スコアの ID も URL も画面には来ない）。
+// 開くのは open/replay（どちらも、送るのは取り先と譜面の ID だけ。課題曲リストの曲は、代わりにリストと曲の番号＝ランク外の曲には手元に譜面の ID が無い。
+// スコアの ID も URL も画面には来ない）。
 //  - 取り先ごとに別々に聞き、分かった方から埋める（ScoreSaber の答えで BeatLeader のボタンを待たせない）
 //  - ScoreSaber を使っていない人（ss が false）には ScoreSaber の分を作らない（字も通信も出さない）
 //  - 聞くのは見えた行だけ・取り先ごとに同時に MAX_ASK 本まで（「全部開く」で何十曲も一度に聞かない。ブラウザの1つの相手への接続は6本まで
@@ -9,10 +10,12 @@
 //  - 答えは覚えておき（ANSWERS）、画面の中で描き直しても聞き直さない・ちらつかない。画面を開くたびに忘れる（main.js の show が reset を呼ぶ。
 //    取得の後・プレイヤーを替えた後も必ず通る。サーバーもためているので、開き直しても通信は増えない）。
 //    確かめられなかった答えは、その曲を開き直した時（again）にもう一度聞く
+//  - 行の最後に「課題曲に入れる」（practicelists.js。押すと送り先の課題曲リストを選ぶ）。課題曲リストの曲には出さない
 import { api } from './api.js';
 import { t } from './i18n.js';
 import { h } from './util.js';
 import { toast } from './main.js';
+import { addButton } from './practicelists.js';
 
 const MAX_ASK = 2;
 const DRAG = 5;   // 押してから離すまでにこれより動いたら（画面の px）、行を押したのではない（文字を選んだ・引いた）
@@ -43,10 +46,12 @@ const ERR = {
 
 const ANSWERS = new Map();      // 鍵 → {state, sure}（届いた答え）
 const WAITING = new Map();      // 鍵 → その答えを待っている欄（.rpTo）の Set（順番を待っている・聞いている）
-const SLOTS = new WeakMap();    // 欄（.rpTo）→ {source, id, to, key, changed}
+const SLOTS = new WeakMap();    // 欄（.rpTo）→ {song, to, key, changed}
 const queue = {bl: [], ss: []}, busy = {bl: 0, ss: 0};
 let gen = 0, io = null;
-const keyOf = (source, id, to) => [to, source, id].join(' ');
+// 曲の指し方（サーバーに送る物）: 課題曲リストの曲は {list, song}、ほかは {source, id}
+const songOf = o => o.list != null ? {list: o.list, song: o.song} : {source: o.source, id: o.id};
+const keyOf = (song, to) => [to, ...Object.values(song)].join(' ');
 
 /** 覚えた答えを全部忘れる（画面を開くたび。main.js の show） */
 export function reset(){
@@ -58,31 +63,33 @@ export function reset(){
   io = null;
 }
 
-/** 曲を開いた時: 前に確かめられなかった答えだけを忘れる（もう一度聞く） */
-export function again(source, id){
+/** 曲を開いた時: 前に確かめられなかった答えだけを忘れる（もう一度聞く）。opt は replayLine と同じ曲の指し方 */
+export function again(opt){
   for(const to of Object.keys(TEXT)){
-    const key = keyOf(source, id, to), a = ANSWERS.get(key);
+    const key = keyOf(songOf(opt), to), a = ANSWERS.get(key);
     if(a && !a.sure) ANSWERS.delete(key);
   }
 }
 
-/** 「自分のリプレイ」の行。source・id は曲のある取り先（'bl' / 'ss'）とその譜面の ID、ss は ScoreSaber を使っているか。
+/** 「自分のリプレイ」の行。曲は、ある取り先（source＝'bl' / 'ss'）とその譜面の ID（id）。課題曲リストの曲は、代わりにリストの番号（list）と曲の番号
+ *  （song）で、「課題曲に入れる」は出さない（移す・写すがある）。ss は ScoreSaber を使っているか。
  *  changed は、答えが届いて中身が変わった時に呼ぶ関数（行の高さを測っている所のため） */
-export function replayLine({source, id, ss, changed = null}){
+export function replayLine({ss, changed = null, ...opt}){
+  const song = songOf(opt);
   return h('div', {class: 'replayLine'}, h('span', {class: 'mute'}, t('rp.label', '自分のリプレイ') + ':'),
     (ss ? ['bl', 'ss'] : ['bl']).map(to => {
-      const slot = h('span', {class: 'rpTo', dataset: {to}}), key = keyOf(source, id, to);
-      SLOTS.set(slot, {source, id, to, key, changed});
+      const slot = h('span', {class: 'rpTo', dataset: {to}}), key = keyOf(song, to);
+      SLOTS.set(slot, {song, to, key, changed});
       paint(slot);
       if(!ANSWERS.has(key)) watch(slot);
       return slot;
-    }));
+    }), song.list == null ? addButton(song) : null);
 }
 
 function paint(slot){
-  const {source, id, to, key} = SLOTS.get(slot), x = TEXT[to], a = ANSWERS.get(key), state = a ? a.state : 'wait';
+  const {song, to, key} = SLOTS.get(slot), x = TEXT[to], a = ANSWERS.get(key), state = a ? a.state : 'wait';
   slot.dataset.state = state;
-  slot.replaceChildren(state === 'ok' ? h('button', {class: 'small', onclick: () => open(source, id, to)}, x.ok())
+  slot.replaceChildren(state === 'ok' ? h('button', {class: 'small', onclick: () => open(song, to)}, x.ok())
     : h('span', {class: 'mute', title: state === 'unknown' ? t('rp.unknownTip', '通信に失敗しました。曲を閉じて開き直すと、もう一度確かめます') : null}, x[state]()));
 }
 
@@ -103,10 +110,10 @@ function ask(slot){
 
 function pump(to){
   while(busy[to] < MAX_ASK && queue[to].length){
-    const {source, id, key} = SLOTS.get(queue[to].shift()), mine = gen;
+    const {song, key} = SLOTS.get(queue[to].shift()), mine = gen;
     if(![...WAITING.get(key)].some(s => s.isConnected)){ WAITING.delete(key); continue; }   // 順番が来る前に閉じた
     busy[to]++;
-    api('replay/find', {source, id, to}).then(r => {
+    api('replay/find', {...song, to}).then(r => {
       busy[to]--;
       if(mine === gen){
         const good = r.ok && typeof r.state === 'string' && Object.hasOwn(TEXT[to], r.state);
@@ -120,8 +127,8 @@ function pump(to){
   }
 }
 
-async function open(source, id, to){
-  const r = await api('open/replay', {source, id, to});
+async function open(song, to){
+  const r = await api('open/replay', {...song, to});
   if(r.ok) toast(TEXT[to].opened(), 'ok');
   else toast(t('rp.err.' + r.error, ERR[r.error] || t('rp.err', 'ページを開けませんでした')), 'err');
 }
@@ -146,7 +153,7 @@ export function foldable(row, opt){
       line.remove();
       line = null;
     } else {
-      again(opt.source, opt.id);
+      again(opt);
       line = replayLine(opt);
       if(row.tagName === 'TR') row.after(line = h('tr', {class: 'rpTr'}, h('td', {colspan: row.cells.length}, h('div', {class: 'rpCell'}, line))));
       else row.append(line);

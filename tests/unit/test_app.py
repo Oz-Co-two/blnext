@@ -118,6 +118,12 @@ def test_save_playlist(tmp_path):
     assert app._make_api(s, wv, exporter=exporter).save_playlist(['p2']) == {'ok': False, 'error': 'bad-request'}
     assert app._make_api(s, wv).save_playlist('p1') == {'ok': False, 'error': 'bad-request'}
     assert len(done) == 1
+    # 課題曲リストは番号（数）で受ける
+    got = []
+    assert app._make_api(s, wv, exporter=lambda x: (got.append(x), ('{}', 'blnext-my-3.bplist', done.append))[1]).save_playlist(3)['ok']
+    assert got == [3] and len(done) == 2
+    for bad in (True, 1.5, {'id': 3}):
+        assert app._make_api(s, wv, exporter=exporter).save_playlist(bad) == {'ok': False, 'error': 'bad-request'}
 
 
 # ---- 起動前の準備 ----

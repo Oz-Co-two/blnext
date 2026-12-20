@@ -38,15 +38,22 @@ CPU は減らず、見た目が変わった。
 | `release/` | **公開の直前だけ**流す特別なテスト（アプリの中の更新の失敗の時の分岐）。全グループには入らず、`run_tests.py release` と指名した時と、`tools/make_release.py` を起動した時だけ流れる | 使わない |
 
 - どれもネットに出ない（`BLN_NO_NET=1`）。BeatLeader の応答は `_lib/fakebl.py`、ScoreSaber の応答は `_lib/fakess.py`（どちらも作り物。
-  ScoreSaber の譜面 i は BeatLeader の譜面 `LB%03d` と同じ曲）。画面のデータは `_lib/fixture_data.py` が
+  ScoreSaber の譜面 i は BeatLeader の譜面 `LB%03d` と同じ曲。`realmId` を省いた・1 の要求には、PPv3 の前の枠の違う★・PP・順位で答える＝渡し忘れが分かる。前の枠のデータのある人は
+  `unit/test_ss_realm.py` の `old_frame` で作る）。画面のデータは `_lib/fixture_data.py` が
   作り物の BeatLeader から取得して作る（長い名前・日本語・絵文字・HTML のタグに見える名前を混ぜている）。ScoreSaber の DB も作り物の ScoreSaber から
   作るが、設定の `ss_player_id` は入れない（BeatLeader だけの人の画面のまま）。ScoreSaber のセットを見るテストは `app.ss_id` を入れる
   （`e2e/test_screens.py` の `ss_set`。ホームの ScoreSaber の表示は `ss_home`。後始末は `ui`・visual の `reset` が ScoreSaber の DB のリスト・固定・出力の記録も消す）。
   ScoreSaber も2回取得してあり、その間に1曲伸ばし・1曲初めてクリアし・1人抜いている（ホームの「前回からの変化」）。人の PP は自分の総PP がスコアから求めた値と合うように並べてある。
-- 画面のテストは Edge を1つ起動して使い回し、テストごとに設定・足したセット（並べ替えた順も）・固定・外した曲・テストで出力した記録を
+- 画面のテストは Edge を1つ起動して使い回し、テストごとに設定・足したセット（並べ替えた順も）・固定・外した曲・課題曲リスト（`practice_*` の表を空に。画像のファイルも）・テストで出力した記録を
   戻す（`e2e/conftest.py` の `ui`）。
   消したセットの id は使い回さないので、テストで足したセットの id は毎回違う（`p2` と決め打ちせず、`add_preset` が返した id を使う）。
+- 課題曲リストへの取り込みで聞く BeatSaver は、`_lib/fakebeatsaver.py` の `fake_beatsaver` で作り物の口に向ける（向けなければネットに出ず「聞けなかった」になる）。ゲームのプレイリストのファイル・
+  ランク外の曲のあるリスト・難易度を決めないリスト（作り物のランク譜面は1曲に Expert+ だけなので、`more_diffs` で難易度を足す）は `_lib/practicedata.py`（置いたファイルは、テストの後始末が消す）。
+- ゲームのお気に入り（PlayerData.dat）は、環境変数 `BLN_PLAYER_DATA` の場所だけを読む（`conftest.py` と `tools/cdp.py` がいつも入れる。初めはファイルが無い＝お気に入り無し。この PC の本物は読まない）。
+  作り物は `_lib/practicedata.py` の `favorite_songs`（`practice_files` も置く）。
 - 「自分のリプレイ」（曲を押すと出る行）の答えは、`_lib/fakereplays.py` の `fake_replays` で作り物の口に向ける。向けなければネットに出ず「確かめられませんでした」になる（BeatLeader の手元のスコアの分はボタンが出る）。
+- ホームの国内順位が下がった理由（「抜かれた人」の欄。取得した範囲の外の増減など）の作り物は `_lib/fakerankwhy.py`（作り物のデータは 60人の国で、範囲の外が無い。`views.home` の答えに重ねる）。計算は `unit/test_rank_why.py`。
+- 手元にある曲（画像の ▶）の作り物は `_lib/fakesongs.py`: 曲のフォルダ・SongCore の表・無音の音をその場で作る（画面のテストは `put_songs`。置いたファイルは後始末が消す）。テストの Edge は音を出さない（`--mute-audio`）。
 - ワンクリック（`bsplaylist://`）のテストは `oneclick.launch` を必ず差し替える（本物を呼ぶと、この PC の BSManager が起動する）。
 - 画面の操作で取得（のふり）を始めたテストは、続けて本文を押す前に取得の終わりを待つ（上の帯の進み具合 `#strip` が消えると本文が上へ約 40px ずれ、
   探した位置と押す間にずれると別の所を押す。全部を同時に流す重い時だけ落ちた＝`test_ss_ui.py` の `test_choose_ss_player_and_switch_a_set`）。小さな画面の中は動かない。

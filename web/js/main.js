@@ -14,6 +14,7 @@ import * as setup from './setup.js';
 import * as sssetup from './sssetup.js';
 import * as update from './update.js';
 import * as replays from './replays.js';
+import * as player from './player.js';
 import { P as presetState } from './presets.js';
 
 const SCREENS = { home, recommend, similar, settings, guide };
@@ -23,6 +24,7 @@ export async function show(name){
   if(!SCREENS[name]) name = 'home';
   current = name;
   replays.reset();   // 「自分のリプレイ」の答えは画面を開くたびに忘れる（取得の後・プレイヤーを替えた後に古い答えを出さない）
+  player.check();    // 手元にある曲（画像の ▶）。待たない
   document.body.dataset.busy = '1';   // 描き終わるまでの目印（画面のテストが待つ。tools/cdp.py の wait_ready）
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.screen === name));
   const main = $('#main');
@@ -77,13 +79,14 @@ function ago(sec){
   return tf('top.dayAgo', '{n}日前', {n: Math.floor(sec / 86400)});
 }
 
-/** 画面の下に知らせを出す（kind: 'ok' | 'err' | 'info'）。文言は呼ぶ側で訳したもの */
-export function toast(msg, kind = 'info'){
-  const el = $('#toast');
-  el.textContent = msg;
-  el.className = 'show ' + kind;
+/** 画面の下に知らせを出す（kind: 'ok' | 'err' | 'info'）。文言は呼ぶ側で訳したもの。act（{label, run}）を渡すと、後ろにボタンを1つ付けて
+ *  （「元に戻す」など）、押せるように長めに出す */
+export function toast(msg, kind = 'info', act = null){
+  const el = $('#toast'), hide = () => { el.className = ''; if(act) el.textContent = msg; };   // 消えた後にボタンを残さない
+  el.replaceChildren(msg, ...(act ? [h('button', {class: 'small', onclick: () => { clearTimeout(toast._t); hide(); act.run(); }}, act.label)] : []));
+  el.className = 'show ' + kind + (act ? ' act' : '');
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => { el.className = ''; }, kind === 'err' ? 10000 : 3500);
+  toast._t = setTimeout(hide, kind === 'err' || act ? 10000 : 3500);
 }
 /** 取得の結果に知らせ（core/fetch/refresh.py の notices）の code があるか */
 function hasNotice(p, code){
@@ -108,7 +111,11 @@ async function boot(){
     if(setup.isOpen() || sssetup.isOpen()) ;   // 初回の準備・ScoreSaber の準備の小さな画面が結果を出す
     else if(p.error) toast(refresh.errText(p.error), 'err');
     else if(p.cancelled) toast(t('ref.cancelled', '取得をやめました。取得済みの分で表示しています。'), 'info');
+    else if(hasNotice(p, 'ss-ppv3'))   // 1回だけの大事な知らせなので、読めるように長めに（閉じるボタンつき）
+      toast(t('ref.ssPpv3', 'ScoreSaber の順位と★が新しい計算（PPv3）に変わったので、ScoreSaber のデータを全部取り直しました。ScoreSaber のセットの★の範囲とリストも、新しい★に合わせて作り直しました。'),
+        'info', {label: t('ref.ok', '閉じる'), run(){}});
     else if(hasNotice(p, 'pp-formula')) toast(t('ref.ppFormula', 'BeatLeader の PP の計算式がアプリと合わなくなっています。推定の PP・増える総PP がずれているので、アプリを直すまで当てにしないでください。'), 'err');
+    else if(hasNotice(p, 'ss-pp-formula')) toast(t('ref.ssPpFormula', 'ScoreSaber の PP の計算式がアプリと合わなくなっています。ScoreSaber のセットの推定の PP・増える総PP がずれているので、アプリを直すまで当てにしないでください。'), 'err');
     else if(hasNotice(p, 'reweight')) toast(t('ref.reweight', 'BeatLeader で PP・★が計算し直されていた（リウェイト）ので、全部取り直しました。'), 'info');
     else if(p.warnings && p.warnings.length) toast(tf('ref.partial', '一部の取得に失敗しました（{n}件）。取れた分で表示しています。', {n: p.warnings.length}), 'info');
     await loadStatus();

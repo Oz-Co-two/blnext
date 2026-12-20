@@ -342,3 +342,45 @@ def test_settings_show_player_names(ui):
     ui.open('settings')
     assert ui.js("document.querySelector('.playerName[data-src=ss]').innerText") == '名前: SS Player 15'
     assert ui.js("!!document.querySelector('.row[data-key=ss_target_country_rank]')")
+
+
+# ---- 枠の切り替え（PPv3。仕組みは unit/test_ss_realm.py・test_ss_realm_serve.py） ----
+
+def test_ppv3_notice_after_the_fetch(ui, monkeypatch):
+    """枠を切り替えた取得の後の知らせ: 長めに出し、「閉じる」で消せる（ほかの知らせより先）。仕上げの段階の名前も出る"""
+    class Switching(FakeRefresher):
+        def progress(self):
+            p = super().progress()
+            if p['running'] and self.done > 2:
+                return {**p, 'blRunning': False, 'ss': {'phase': 'ssLists', 'done': 0, 'total': 0, 'skipped': 0}}
+            return {**p, 'notices': [] if p['running'] else [{'code': 'ss-ppv3', 'detail': ''}], 'warnings': [{'code': 'ss-pool', 'detail': ''}]}
+    fake = Switching(total=6)
+    monkeypatch.setattr(ui.serve, 'REFRESHER', fake)
+    ui.open('home')
+    ui.click_sel('#refreshBtn')
+    ui.until("document.querySelector('#strip').innerText.includes('ScoreSaber のセットの作り直し')", what='仕上げの段階')
+    ui.until("document.querySelector('#toast').classList.contains('show')", what='知らせ')
+    text = ui.js("document.querySelector('#toast').innerText")
+    assert 'PPv3' in text and '★の範囲とリストも' in text and '一部の取得に失敗' not in text
+    ui.click_sel('#toast button', text='閉じる')
+    ui.until("!document.querySelector('#toast').classList.contains('show')", what='閉じると消える')
+
+
+def test_review_made_before_ppv3_has_no_expectation(ui):
+    """枠を切り替える前に出したリストの結果: 出した時の見込み（前の枠の PP）は出さない。推定精度はそのまま"""
+    ss_home(ui)
+    st = ui.serve._ss()[0]
+    ui.open('home')
+    ui.until("!!document.querySelector('.revTable')")
+    assert '出した時の見込み' in ui.js("document.querySelector('.revSum').innerText")
+    st.set_meta('realm_at', int(time.time()) + 1000)
+    try:
+        ui.open('home')
+        ui.until("!!document.querySelector('.revTable')")
+        text = ui.js("document.querySelector('.revSum').innerText")
+        assert '見込み' not in text and '総PP' in text and '（' not in text
+        cells = "[...document.querySelectorAll('.revTable tbody .rvV.%s')].map(e => e.innerText)"
+        assert set(ui.js(cells % 'exp')) == {'—'} and all('%' in x for x in ui.js(cells % 'est'))
+        assert ui.layout_issues() == []
+    finally:
+        st.conn.execute("DELETE FROM meta WHERE key='realm_at'")

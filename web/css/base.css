@@ -69,6 +69,7 @@ body{ display:flex; flex-direction:column; overflow:hidden; }
 
 /* 本文。狭い時のレイアウトは @container main（拡大すると並べられる幅が狭まるので、ウィンドウの幅を見る @media は使わない。scale.js） */
 #main{ flex:1; overflow:auto; padding:18px 22px 60px; container:main / inline-size; }
+body.hasPlayer{ --playH:52px; }   /* 曲を鳴らす操作の帯（#player）の高さ。出ている間だけ、小さな画面・下の知らせがこの分だけ上に収まる */
 #main > *{ max-width:1100px; margin-left:auto; margin-right:auto; }
 h1{ font-size:20px; margin:0 0 14px; }
 h2{ font-size:15px; margin:0; }
@@ -204,6 +205,10 @@ button.coverTile:focus-visible{ border-color:var(--accent-text); }
 /* 取り先の公式のアイコン（home.js の srcBadge。ScoreSaber を使う時の、ホームの切り替えとプロフィールのカードだけ。アプリが各サービスの
    サイトから取ってためた物。無い時は上の .srcMark の文字の印） */
 .srcIcon{ display:inline-block; width:16px; height:16px; margin-right:6px; vertical-align:-3px; object-fit:contain; }
+/* 課題曲リストのタブ（practicelists.js の tabs）。セットのタブの右に、縦の線で区切って続ける（タブどうしは同じ並びの中で折り返す） */
+.practiceTabs{ display:contents; }
+.tabSep{ align-self:center; width:1px; height:22px; margin:0 4px; background:var(--widget2); }
+.srcMark.pr{ letter-spacing:0; border-color:var(--yellow); color:var(--yellow); opacity:1; }
 .presetTabs.small{ margin:-2px 0 10px; }
 .presetTabs.small .presetTab{ padding:3px 11px; font-size:12px; }
 /* アーカイブ（presets.js の archiveTab・archiveDialog）。タブの並びのボタンは「＋ セットを足す」と同じ控えめな形に、しまっている数を添える */
@@ -352,6 +357,11 @@ svg.chart .refLbl{ fill:var(--textdim); font-size:11px; }
 .chgCol h3 .brandMark{ margin-left:auto; align-self:center; }
 .chgBox{ flex:1 1 auto; max-height:var(--chgMax, 360px); overflow-y:auto; background:var(--bg); border:1px solid var(--outline); border-radius:8px; padding:2px 10px; }
 .chgBox > p{ margin:6px 0; }
+/* 国内順位が下がった理由（home.js の rankWhy）。「抜かれた人」の一覧の上か、「ありません」の代わり。狭い列でも折り返して読めるように */
+.rankWhy{ margin:6px 0; font-size:12px; line-height:1.5; color:var(--textmute); overflow-wrap:anywhere; }
+.rankWhy p{ margin:0; }
+.rankWhy p + p{ margin-top:3px; }
+.rankWhy:has(+ ul){ margin:4px 0 0; padding-bottom:5px; border-bottom:1px solid var(--outline); }
 ul.chg{ list-style:none; margin:0; padding:0; font-size:13px; }
 ul.chg li{ display:flex; gap:8px; align-items:baseline; padding:3px 0; border-bottom:1px solid #1f1f1f; }
 ul.chg li:last-child{ border-bottom:none; }
@@ -529,7 +539,7 @@ button.linkBtn:hover{ background:none; filter:brightness(1.3); }
 }
 @container main (max-width: 860px){   /* 一覧の「長さ」「国内順位」を省いて詰める */
   .recRow{ grid-template-columns:30px minmax(110px,1fr) 50px 64px 64px 74px 64px 50px 78px; gap:6px; }
-  .recRow > :nth-child(4), .recRow > :nth-child(9){ display:none; }
+  .recRow:not(.prRow) > :nth-child(4), .recRow:not(.prRow) > :nth-child(9){ display:none; }
   .recGroup .reasons{ margin-left:36px; }
 }
 @container main (max-width: 640px){
@@ -612,6 +622,94 @@ ul.refs{ margin:2px 0 0; padding-left:16px; }
   .pendBar{ flex-direction:column; align-items:stretch; }
 }
 .mapInfo .btnRow{ margin-top:4px; flex-wrap:wrap; }
+
+/* 課題曲リスト（screens/practice.js・practicelists.js）。一覧の行はセットの一覧（.recRow）と同じ形で、列だけが違う
+   （曲・★・自己ベスト・最後に遊んだ・推定精度・総PP・操作） */
+.recRow.prRow{ grid-template-columns:minmax(140px,1fr) 46px 64px 84px 64px 56px 84px; }
+.recRow.prRow .two .srcMark{ margin:2px 0 0; }
+.prDiff{ font-size:11px; font-weight:400; color:var(--textdim); text-align:right; overflow-wrap:anywhere; }   /* その値がどの難易度の物か */
+.prNameRow{ display:flex; align-items:baseline; gap:10px; min-width:0; }
+.prNameRow .plTitle{ min-width:0; }
+.prNameRow button{ flex:none; }
+.prGameTitle{ overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.prMain{ display:flex; flex-direction:column; align-items:flex-end; gap:6px; max-width:16em; }
+.prPicks{ display:flex; flex-direction:column; gap:8px; }
+.prPick{ align-items:flex-start; line-height:1.5; color:var(--text); }
+.prPick input{ margin:3px 0 0; flex:none; accent-color:var(--accent); }
+.prPick .condHint{ display:block; }
+.prActs{ flex-wrap:wrap; }
+.prSort{ border-radius:999px; }
+.prSort.on{ background:var(--accent-soft); color:var(--text); font-weight:700; }
+.prGuide{ display:flex; flex-direction:column; gap:10px; line-height:1.7; }
+.prGuide p, .prGuide ul{ margin:0; }
+.prGuide ul{ padding-left:20px; }
+/* 送り先の課題曲リストを選ぶ小さな画面（「課題曲に入れる」「移す・写す」） */
+.prDestSong{ margin:0; overflow-wrap:anywhere; }
+.prDests{ list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:6px; }
+.prDests li{ display:flex; align-items:center; gap:8px; padding:6px 10px; background:var(--panel2); border-radius:8px; min-height:38px; }
+.prDestName{ flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.prDests li > button, .prDests li > .okText{ flex:none; }
+.prDestNew{ display:flex; align-items:flex-end; flex-wrap:wrap; gap:8px; padding-top:8px; border-top:1px solid var(--outline); }
+.prDestNew .cond{ flex:1 1 220px; min-width:0; }
+.prDestActs{ display:flex; gap:8px; padding-bottom:2px; }
+.prDest .err:empty, .prNewDlg .err:empty, .prRenameDlg .err:empty, .prSetsDlg .err:empty{ display:none; }
+.prNewDlg .modalFoot, .prRenameDlg .modalFoot, .prSetsDlg .modalFoot{ gap:8px; }
+/* ほかのセットから入れる小さな画面 */
+.prSetRow{ display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.prSetRow select{ flex:0 1 auto; min-width:0; max-width:100%; }
+.prSetRow button{ margin-left:auto; }
+.prPickList{ display:flex; flex-direction:column; gap:2px; flex:0 1 auto; min-height:80px; overflow:auto; }
+.prPickSong{ display:flex; align-items:center; gap:10px; padding:4px 8px; border-radius:6px; cursor:pointer; font-size:13px; }
+.prPickSong:not(.has):hover{ background:var(--panel2); }
+.prPickSong.has{ cursor:default; color:var(--textmute); }
+.prPickSong.has .songCover{ opacity:.5; }
+.prPickSong .songCover{ width:40px; height:40px; }
+.prPickName{ flex:1; min-width:0; }
+.prPickName .line1{ display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.prPickSong .num, .prPickSong .okText{ flex:none; }
+/* 曲を集める所（practicecollect.js）: 3つのボタン・ゲームのプレイリストの一覧・条件・絞った結果。中身の入れ物（prImpBox・prResult）は、
+   小さな画面（.modal）の縦の並びにそのまま入る */
+.prCollect{ flex-wrap:wrap; }
+.recRow .prevTag.unranked{ border-color:var(--widget2); color:var(--textdim); }
+.modal.prImpDlg{ width:min(860px,100%); }
+.prImpBox, .prResult{ display:contents; }
+.prImpDlg .err:empty{ display:none; }
+.prImpDlg .modalFoot{ gap:8px; flex-wrap:wrap; }
+.prImpDlg .modalFoot .grow{ flex:1; }
+.prImpDlg .prPickList, .prFiles{ min-height:150px; }
+.prImpHead{ display:flex; align-items:baseline; gap:10px; min-width:0; }
+.prImpHead h2{ min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.prImpHead .mute{ flex:none; }
+.prFiles{ display:flex; flex-direction:column; gap:4px; flex:0 1 auto; overflow:auto; }
+.prFile{ display:flex; align-items:center; gap:10px; flex:none; text-align:left; padding:8px 12px; }
+.prFileName{ flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.prFile > :not(.prFileName){ flex:none; }
+.prFile > .prFileDir{ flex:0 1 auto; max-width:30%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.prFile.own{ background:var(--panel2); }
+.prFile.fav{ background:var(--accent-soft); border-color:var(--accent); font-weight:700; }   /* お気に入り（一番上） */
+.prFile.fav:hover{ border-color:var(--accent-text); }
+.prFile.fav .mute{ margin-left:10px; font-weight:400; }
+.prLook{ display:flex; align-items:center; flex-wrap:wrap; gap:8px 14px; padding:18px 4px; }
+.prLook .stripBar{ flex:1 1 160px; }
+.prLeft{ display:flex; align-items:center; flex-wrap:wrap; gap:4px 10px; }
+.prConds{ display:flex; flex-direction:column; gap:8px; padding:10px 12px; background:var(--panel2); border-radius:8px; font-size:13px; }
+.prCond1{ display:flex; align-items:center; flex-wrap:wrap; gap:6px 10px; }
+.prCond1 .mute{ font-size:12px; }
+.prCond1 select{ min-width:0; max-width:100%; }
+.prStar{ width:76px; }
+.prStarCond{ padding:8px 12px; border:2px solid var(--accent-text); border-radius:8px; }   /* ★の範囲の欄だけ枠で囲う */
+.prStarHead{ font-weight:700; color:var(--accent-text); }
+.prCount{ flex:1 1 260px; min-width:0; line-height:1.6; }
+.prImpDlg .prSetRow button{ margin-left:auto; }
+.prChips{ display:flex; flex-wrap:wrap; justify-content:flex-end; gap:3px 5px; flex:0 1 auto; max-width:55%; }
+.prChip{ padding:1px 7px; border:1px solid var(--widget2); border-radius:999px; font-size:11px; white-space:nowrap; }
+.prChip .star{ font-weight:700; }
+.prChip.has{ opacity:.6; }
+.prChip .srcMark{ margin:0 0 0 4px; }
+.prOutHead{ padding:10px 8px 2px; font-size:12px; color:var(--textmute); border-top:1px solid var(--outline); margin-top:6px; }
+.prFindRow{ display:flex; gap:8px; }
+.prFindRow input{ flex:1; min-width:0; }
+.prFound{ margin:0; }
 ul.refs li{ display:flex; gap:6px; align-items:baseline; }
 
 /* 曲を押すと出る「自分のリプレイ: [BeatLeader で見る] [ScoreSaber で見る]」の行（web/js/replays.js）。文だけの時もボタンと同じ高さ（答えが届いた時に
@@ -631,6 +729,35 @@ table.list tr.rpTr:hover > td{ background:none; }
 /* 曲のカバー画像（util.js の songCover。おすすめ・ホーム・似ている人の曲名の左）。行は高くなるが、文字の並びは変えない。
    狭い時（文字を大きくした時も。@container main）は、曲名の文字の幅を残すために小さくする */
 .songCover{ display:block; flex:none; width:64px; height:64px; border-radius:6px; object-fit:cover; background:var(--panel2); }
+/* 画像の枠と、手元にある曲の ▶（player.js の mark）。枠は画像と同じ大きさ。▶ の大きさは --playD。鳴らしている曲は画像に縁を付ける */
+.coverBox{ --playD:26px; position:relative; display:block; flex:none; }
+.prPickSong .coverBox, table.simCmp .coverBox{ --playD:20px; }
+button.playBtn{ position:absolute; right:3px; bottom:3px; width:var(--playD); height:var(--playD); padding:0; display:flex; align-items:center;
+  justify-content:center; border:none; border-radius:50%; font-size:calc(var(--playD) * .46); color:var(--text);
+  background:color-mix(in srgb, var(--bg) 74%, transparent); box-shadow:0 0 0 1px color-mix(in srgb, var(--text) 30%, transparent); }
+button.playBtn::after{ content:''; position:absolute; inset:-4px; border-radius:50%; }   /* 押せる所は見た目より少し広く */
+button.playBtn:hover, button.playBtn.on{ background:var(--accent); color:var(--on-accent); }
+button.playBtn:focus-visible, button.plToggle:focus-visible{ box-shadow:0 0 0 2px var(--accent-text); }
+/* ホームの「自分が伸ばした曲」「前回のプレイリストの結果」は、切り取って載せる時に画像が隠れないように、行にマウスを乗せた時・キーで選んだ時だけ ▶ を出す
+   （鳴らしている曲は出したまま） */
+ul.chg li:not(:hover, :focus-within) .coverBox:not(.playing) .playBtn, .revTable tr:not(:hover, :focus-within) .coverBox:not(.playing) .playBtn{ opacity:0; }
+.coverBox.playing::before{ content:''; position:absolute; inset:0; border-radius:6px; box-shadow:inset 0 0 0 2px var(--accent-text); pointer-events:none; }
+.playIco{ display:block; width:1em; height:1em; background:currentColor; clip-path:polygon(20% 6%, 96% 50%, 20% 94%); }
+.on > .playIco{ clip-path:polygon(14% 8%, 40% 8%, 40% 92%, 14% 92%, 14% 8%, 60% 8%, 86% 8%, 86% 92%, 60% 92%, 60% 8%); }
+/* 曲を鳴らす操作の帯（player.js）。本文の下に置くので、本文がその分だけ縮む（どこにも重ならない） */
+#player{ flex:none; height:var(--playH); display:flex; align-items:center; gap:10px; padding:0 14px; background:var(--topbar);
+  border-top:1px solid var(--topbar-line); position:relative; z-index:5; }
+button.plToggle{ flex:none; width:34px; height:34px; padding:0; display:flex; align-items:center; justify-content:center; border:none; border-radius:50%;
+  font-size:14px; background:var(--accent); color:var(--on-accent); }
+button.plToggle:hover{ background:var(--accent); filter:brightness(1.12); }
+.plName{ flex:0 1 auto; max-width:34%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:700; }
+.plAt{ flex:none; min-width:42px; font-size:12px; }
+.plLen{ flex:none; min-width:34px; font-size:12px; text-align:left; }
+#player input[type=range]{ margin:0; accent-color:var(--accent); cursor:pointer; }
+#player input.plPos{ flex:1 1 120px; min-width:0; }
+.plVolBox{ flex:none; display:flex; align-items:center; gap:6px; margin-left:6px; }
+#player input.plVol{ width:84px; }
+button.plClose{ flex:none; }
 table.list th.coverCell, table.list td.coverCell{ width:1px; padding-right:2px; }
 ul.chg li.withCover{ align-items:center; }
 /* 伸ばした曲は、曲名・難易度の下に精度、右端に「曲のPP」「総PP」の増えを2段で（home.js の improvedSong。曲名の幅を残すため）。
@@ -674,12 +801,14 @@ ul.chg .chgAcc .chgTag, ul.chg .chgAcc .revTag{ margin-right:5px; }
 .cardHeadR{ display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:2px 12px; min-width:0; }
 @container main (max-width: 860px){
   .songCover{ width:44px; height:44px; }
+  .coverBox{ --playD:22px; }
   .recRow .song{ gap:8px; }
   .recGroup > .grip{ padding-top:20px; }
 }
 /* 伸ばした曲の列の幅を決めた時（.fixedW）は、本文の幅（文字の大きさ）で画像を小さくしない。列の中の並び方を決めた幅だけで決め、
    切り取った時の形をそろえる（下限の 320px は 64px の画像が曲の情報の左に残る幅） */
 .chgGrid.fixedW .songCover{ width:64px; height:64px; }
+.chgGrid.fixedW .coverBox{ --playD:26px; }
 
 /* 似ている人 */
 /* 上のタブ（計算の設定が同じセットを1つにまとめた物。similar.js の groupTabs）: 名前を「・」でつなぐので、セットのタブより長くまで出し、
@@ -700,7 +829,7 @@ table.list tr.mute{ cursor:pointer; }
 .st.pass{ background:#e05d7b; }
 .st.tech{ background:#d9b648; }
 .simMe{ margin-bottom:8px; display:flex; align-items:center; gap:8px; }
-.scrollBox{ max-height:calc(100vh - 220px); overflow:auto; }
+.scrollBox{ max-height:calc(100vh - 220px - var(--playH, 0px)); overflow:auto; }
 
 /* 設定のプレイヤー選び */
 .playerBox{ display:flex; flex-direction:column; gap:6px; min-width:0; }
@@ -711,7 +840,7 @@ table.list tr.mute{ cursor:pointer; }
 .result .name{ overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 
 /* 小さな画面（出力先を選ぶ等） */
-.modalBack{ position:fixed; inset:0; background:rgba(0,0,0,.55); display:flex; align-items:center; justify-content:center; z-index:400; padding:16px; }
+.modalBack{ position:fixed; inset:0 0 var(--playH, 0px); background:rgba(0,0,0,.55); display:flex; align-items:center; justify-content:center; z-index:400; padding:16px; }
 .modal{ background:var(--panel); border:1px solid var(--widget2); border-radius:12px; padding:18px 20px; width:min(720px,100%);
   max-height:100%; overflow:auto; display:flex; flex-direction:column; gap:8px; box-shadow:0 12px 40px rgba(0,0,0,.5); }   /* vh は文字を大きくした時（zoom）に窓より高くなる */
 .modal.narrow{ width:min(480px,100%); }
@@ -774,10 +903,12 @@ table.list tr.mute{ cursor:pointer; }
 .bsPath .path{ overflow-wrap:anywhere; font-size:13px; }
 
 /* 下の知らせ */
-#toast{ position:fixed; left:50%; bottom:18px; transform:translate(-50%,20px); opacity:0; pointer-events:none;
+#toast{ position:fixed; left:50%; bottom:calc(18px + var(--playH, 0px)); transform:translate(-50%,20px); opacity:0; pointer-events:none;
   max-width:min(720px,90vw); padding:9px 16px; border-radius:8px; border:1px solid var(--outline); background:var(--panel2);
   transition:opacity .2s, transform .2s; z-index:500; }
 #toast.show{ opacity:1; transform:translate(-50%,0); }
+#toast.act{ pointer-events:auto; }   /* 「元に戻す」などのボタンつき */
+#toast button{ margin-left:12px; }
 #toast.ok{ background:#12321e; border-color:var(--green); color:#aef0cd; }
 #toast.err{ background:#3a1216; border-color:var(--red); color:#ffb3bb; }
 

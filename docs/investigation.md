@@ -72,6 +72,18 @@
 - 1曲の自分のスコア: `GET https://api.beatleader.com/score/{プレイヤーID}/{hash}/{難易度の名前 ExpertPlus など}/{モードの名前 Standard など}`（2026-12-16）。ランクかどうかに関係なく返る。
   200 の本体は `{id, replay: "https://cdn.replays.beatleader.com/….bsor", …}`、スコアか譜面が無ければ 404（本体は空）。
 
+### ScoreSaber の PPv3（2026-12-20）
+
+2026-12-20 の明け方（日本時間）に公開され、サイトの順位・★は PPv3 が標準になった。本物の API で確かめた事（使い方は `docs/開発メモ/取得と保存.md`・`推定.md` の ScoreSaber の項目）:
+
+- API は★・PP・順位を枠（realm）ごとに持つ。`GET /api/v2/realms/2` → `PPv3`（始まり 2026-12-14T15:01:21Z・`decayFactor` 0.965）。1 は `Default`（前から）。無い枠は 404。
+- 各口が `realmId` を受け取る。省くと「今有効な枠」で、公開した日は 1 のままだった。
+- 譜面の ID・スコアの ID・精度は両方の枠で同じ。ランク譜面の集合も同じ（6275 譜面）。★の比（PPv3 ÷ 前）は 5%点 0.70・中央 1.01・95%点 1.32（易しい譜面は下がり、中くらいの譜面は上がった）。
+- `players/{id}/scores` は枠 2 だとランクの物だけ（枠 1 はランク外も混ざる）。`players/{id}/scores/hash/…`（1曲）は、どちらの枠でもランク外の曲も返る。
+- `maps/hash/{hash}?realmId=2` は、PPv3 に無い難易度を枠 1 の行（★ 0）で混ぜて返す。`players/{id}/history?realmId=2` は、始まりより前の日は枠 1 の値のまま（12-14 は2行）。
+- 曲線は譜面ごと: `GET /api/v2/realms/2/pp-curve?leaderboardId=<ID>`（`curve`・`positiveModifierCurve`・`maxPP`・`maxScore`。`leaderboardId` が無いと 404）。100〜1000点で、急に上がる所が細かい。
+- 全曲データ（kinsi55）の SS の★は、公開した日は前の枠の★のまま（全譜面で一致）。
+
 ### ScoreSaber のリプレイのページ（2026-12-16）
 
 それまで「ScoreSaber にはリプレイのページが無い」としていたのは誤りだった。
@@ -81,7 +93,7 @@
 - **リプレイが残っていないスコアが多い**（見た3譜面で、2025年以前のスコアは全部 `hasReplay: false`、2026年は true と false が混ざる。保管は枠つきで、後から消えることもある）。
   見られるかは、出す時に確かめる必要がある。
 - 1曲の自分のスコア: `GET https://scoresaber.com/api/v2/players/{id}/scores/hash/{hash}/{mode}/{difficulty}`。ランクかどうかに関係なく返る。`mode` は `SoloStandard` の形（`Standard` だと 404）、
-  `difficulty` は数字（1・3・5・7・9）、hash は大文字・小文字のどちらでもよい。200 の本体は直に `{id, hasReplay, …}`、スコアか譜面が無ければ 404。
+  `difficulty` は数字（1・3・5・7・9）、hash は大文字・小文字のどちらでもよい。200 の本体は直に `{id, hasReplay, …}`、スコアか譜面が無ければ 404。枠は 1 を明示する（上の「ScoreSaber の PPv3」）。
 
 ### リプレイの頭（JD）（2026-10-17）
 
@@ -96,6 +108,13 @@
   自分の Inertia の自己ベストで JD 21.11 を読めた（ほかに gameVersion 1.40.8・hmd・身長も入っている）。
 - RT（反応時間）は入っていないので、JD の半分 ÷ NJS で計算する。曲の速さのモディファイア（SS/FS/SF）はノーツの速さも同じ倍率に
   なる（JD は変わらず RT が縮む）。BFS/BSF の倍率は未確認なので RT を出さない。
+
+### 1曲の自分のスコア `GET /score/{プレイヤーID}/{hash}/{難易度}/{モード}`（2026-12-16）
+
+- 難易度とモードは名前（`ExpertPlus`・`Standard` など）。**ランク外の曲でも返る**。スコアか譜面が無ければ 404。
+- 使う項目: `id`・`accuracy`（0〜1）・`timeset`（自己ベストの日時。秒・**文字列のことがある**）・`lastTryTime`（最後に挑戦した日時。秒）・`playCount`・`modifiers`・
+  `fullCombo`・`missedNotes`・`badCuts`。統計が非公開の人は `lastTryTime`・`playCount` が 0。
+- 使う所: 曲を押した時の「自分のリプレイ」（`beatleader.my_score`）と、課題曲リストのランク外の曲の記録（`beatleader.my_record`）。
 
 ### アテンプト（1回ごとの挑戦の記録）`GET /player/{id}/scoresstats`
 
@@ -117,6 +136,23 @@
   中身は Unity が読むので PNG でも JPEG（`data:image/jpeg;base64,…`）でもよい（2026-10-16）。
 - `customData.syncURL` があると、プレイリストの詳細に「Sync」ボタンが出る。押した時だけその URL を読みに行き、読めなければ
   「cannot be synced」の小窓が出るだけ（`PlaylistDetailViewButtonsController.SyncPlaylistAsync`。起動時などに自動では読まない）。
+
+## ゲームのプレイリストのファイル（2026-12-16・実際のファイルを読んで確かめた）
+
+- `Playlists` の中の `.bplist`・`.json`（下のフォルダにもある）。`playlistTitle`・`songs`・`image`（data: URL か base64。数 MB のことがある）。BOM 付きの物もありえる。
+- 曲は `hash`（大文字のこともある）。無ければ `levelid` の `custom_level_<hash>` から分かる。
+- 難易度の指定 `difficulties: [{characteristic, name}]` は、①1曲にも無いプレイリスト ②1曲に全部の難易度を指定したプレイリスト ③1曲に1つだけ指定した物、の3通りがあった。
+  `name` は `expertPlus` のように先頭が小文字のことがある。
+- ランク譜面だけの物と、ほとんどがランク外の物がある。曲の数が数百曲の物もある。
+
+## BeatSaver の API（2026-12-16 に確かめた）
+
+- `GET https://api.beatsaver.com/maps/hash/<hash をカンマ区切り>`（ログイン不要）。**一度に50曲まで。51曲以上を聞くと、エラーにならず黙って50曲分だけ返る**。
+- 2曲以上なら `{<小文字の hash>: <曲 か null>}`。**1曲だけ聞くと、鍵の無い曲そのものが返る**（形が違う。無い時は 404 と考える）。
+- 曲: `name`・`metadata: {bpm, duration（秒）, songName, songSubName, songAuthorName, levelAuthorName}`・`uploader.name`・`versions: [{hash, state, diffs}]`。
+  `diffs` は `characteristic`・`difficulty`（`ExpertPlus` など）・`notes`・`nps`・`njs`・`bombs`・`obstacles`・`seconds`・`stars`（ScoreSaber の★か無し）・`blStars`（BeatLeader の★か無し）。
+- `versions[].hash` が聞いた hash と違う（前の版の hash で聞いた）ことがありえるので、曲の鍵には聞いた hash を使う。
+- 50曲で約 290KB・約2秒。回数の上限のヘッダーは無い。→ 1秒に1回まで・同時に1本にし、聞いた曲はためて二度聞かない（`core/fetch/beatsaver.py`）。
 
 ## BSManager のワンクリック（2026-10-16・BSManager v1.6.0 のソースで確認）
 

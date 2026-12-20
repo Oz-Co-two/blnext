@@ -121,9 +121,9 @@ def test_cover_watch_keeps_new_forgets_old(ui):
     ui.open('similar')
     r = ui.js("""(async()=>{const u=await import('/js/util.js'); const real=performance.now.bind(performance); let skew=0;
       performance.now=()=>real()+skew;
-      const mk=(n,base)=>Array.from({length:n},(_,i)=>u.songCover((base+i).toString(16).padStart(40,'0')));
+      const mk=(n,base)=>Array.from({length:n},(_,i)=>u.songCover((base+i).toString(16).padStart(40,'0')).querySelector('img'));   // 画像は枠（.coverBox）の中
       const show=ims=>{const b=document.createElement('div'); b.style.cssText='position:fixed;left:0;top:0;width:700px;display:flex;flex-wrap:wrap;z-index:9999';
-        b.append(...ims); document.body.append(b);};
+        b.append(...ims.map(i=>i.parentElement)); document.body.append(b);};
       const loaded=ims=>new Promise(res=>{const end=Date.now()+5000; const t=setInterval(()=>{const ok=ims.every(i=>i.getAttribute('src'));
         if(ok||Date.now()>end){clearInterval(t); res(ok);}},20);});
       try{

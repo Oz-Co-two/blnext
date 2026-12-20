@@ -1,5 +1,5 @@
 // ScoreSaber の準備の小さな画面（2026-12-13。BeatLeader を使っている人が ScoreSaber も使い始める）: ① ScoreSaber のプレイヤーを選ぶ（BeatLeader の
-// 自分から探す・名前か ID で探す）→ ② データの取得（「更新」と同じ取得で、BeatLeader と並べて ScoreSaber も。初回は2分ほど）→ ③ ScoreSaber の
+// 自分から探す・名前か ID で探す）→ ② データの取得（「更新」と同じ取得で、BeatLeader と並べて ScoreSaber も。初回は3〜5分ほど）→ ③ ScoreSaber の
 // 難しさ違いの3つのセット（着実・標準・チャレンジング）のリストができたので、ゲームに入れる。サーバー側は serve.py の ss/setup/start・ss/setup/lists。
 // 途中で閉じても、次に開いた時に続きから（status.ssSetup。取得がうまくいった時も続きを出す＝afterRefresh）。見た目と部品は初回の準備（setup.js）と同じ。
 // BeatLeader のセット・設定は変えない（出すのも ScoreSaber のセットだけ）。
@@ -90,7 +90,7 @@ export function ask(st){
   }
   dlg.append(
     h('h2', {}, t('ssSetup.askTitle', 'ScoreSaber も使いますか？')),
-    h('p', {}, t('ssSetup.ask', 'blnext は ScoreSaber にも対応しました。BeatLeader に加えて ScoreSaber のランキングも上げたい時は、ScoreSaber のプレイヤーを選ぶだけで、ScoreSaber のデータの難しさ違いの3つのプレイリストまで作ります（初回の取得は2分ほど）。BeatLeader のプレイリストと設定はそのままです。')),
+    h('p', {}, t('ssSetup.ask', 'blnext は ScoreSaber にも対応しました。BeatLeader に加えて ScoreSaber のランキングも上げたい時は、ScoreSaber のプレイヤーを選ぶだけで、ScoreSaber のデータの難しさ違いの3つのプレイリストまで作ります（初回の取得は3〜5分ほど）。BeatLeader のプレイリストと設定はそのままです。')),
     h('p', {class: 'mute small'}, t('ssSetup.askHint', '「あとで」の時はホームの「ScoreSaber も使う」から、「使わない」の時は設定の「ScoreSaber のプレイヤー」から、いつでも始められます（「使わない」ではホームのボタンも出しません）。この質問は1回だけです。')),
     h('div', {class: 'modalFoot'},
       h('button', {class: 'ssAskNo', onclick: () => answer('no')}, t('ssSetup.askNo', '使わない')),
@@ -177,7 +177,7 @@ function fetchStep(name){
     h('h2', {}, name ? tf('ssSetup.fetchTitle', '{name} さんの ScoreSaber のデータを取得しています', {name}) : t('ssSetup.fetchTitleResume', 'ScoreSaber のデータを取得しています')),
     steps(1),
     meter.el,
-    h('p', {class: 'mute small'}, t('ssSetup.fetchHint', 'BeatLeader と一緒に、ScoreSaber の自分のスコアと、国内の順位が近い人（最大50人）のスコアを取得するので、初回は2分ほどかかります。途中でアプリを閉じても、取得した分は残り、次に開いた時に続きから取得します。')),
+    h('p', {class: 'mute small'}, t('ssSetup.fetchHint', 'BeatLeader と一緒に、ScoreSaber の自分のスコアと、国内の順位が近い人（最大50人）のスコアを取得するので、初回は3〜5分ほどかかります。途中でアプリを閉じても、取得した分は残り、次に開いた時に続きから取得します。')),
     h('div', {class: 'modalFoot'}, h('button', {class: 'ssCancel', onclick: () => api('refresh/cancel')}, t('ref.cancel', 'やめる'))));
   refresh.watch(p => { if(p.running) meter.update(p); });
   waiting = true;

@@ -11,6 +11,8 @@ from .estimate.ppcalc import total_pp
 CHANGE_LOOKBACK = 30
 # 取り先ごとの目標の国内順位の設定（ホームの「目標まで」）
 TARGET_KEYS = {sources.BL: 'target_country_rank', sources.SS: 'ss_target_country_rank'}
+# 国内ランキングの 1 ページの人数（取得はページごと。BeatLeader は beatleader.PLAYERS_PAGE・ScoreSaber は scoresaber.PAGE と同じ値）
+RANK_PAGE = 100
 # ScoreSaber の「先週から」: 順位の推移（self_history）の何日前から何日前までで一番新しい日の値を使うか（BeatLeader は API の先週の値）
 LAST_WEEK_DAYS = (7, 10)
 
@@ -107,7 +109,7 @@ def _compare(store, me, players, t):
     mine = snap.get(me['player_id'])
     my_prev = mine['country_rank'] if mine else None
     rank = me['country_rank']
-    passed, passed_by = [], []
+    passed, passed_by, by_ids = [], [], set()
     if my_prev and rank:
         for r in players:
             p = prev.get(r['player_id'])
@@ -117,12 +119,139 @@ def _compare(store, me, players, t):
                 passed.append({'name': r['name'], 'countryRank': r['country_rank'], 'pp': r['pp']})
             elif p > my_prev and r['country_rank'] < rank:
                 passed_by.append({'name': r['name'], 'countryRank': r['country_rank'], 'pp': r['pp']})
+                by_ids.add(r['player_id'])
     passed.sort(key=lambda x: x['countryRank'])
     passed_by.sort(key=lambda x: x['countryRank'])
     improved, gain = _improved_since(store, t, me['player_id'])
     moved = bool(mine) and (my_prev != rank or abs((mine['pp'] or 0) - (me['pp'] or 0)) >= 0.005)
     return {'prev': prev, 'prevAt': t, 'myPrev': my_prev, 'improved': improved, 'improvedGain': gain, 'passed': passed,
-            'passedBy': passed_by, 'changed': bool(improved or passed or passed_by or moved)}
+            'passedBy': passed_by, 'passedByIds': by_ids, 'changed': bool(improved or passed or passed_by or moved)}
+
+
+def _seen_range(ranks, mine):
+    """取得の回に見えていた順位の範囲 (lo, hi)。ranks は自分のほかの人の国内順位、mine は自分の順位。自分のページから上下へ、続いて取れている
+    ページ（RANK_PAGE 人ずつ）をつなげた範囲で、離れたページ（目標の順位のためだけに取ったページ）は入れない。自分のページが取れていない回
+    （ランキングが取れず、自分の行しか無い回など）は None。
+    ページを取っている間に順位が動くと、隣のページの人が端に数人まざったり、途中の順位が抜けたりするので、「1 人でもいれば取れたページ」とは
+    数えない（まざった 1 人で範囲が 100 人分広がり、見えていない所を見えたと言ってしまう）"""
+    pages = {}
+    for r in ranks:
+        pages.setdefault((r - 1) // RANK_PAGE, []).append(r)
+    count = lambda i: len(pages.get(i, ()))
+    first = last = me = (mine - 1) // RANK_PAGE
+    while first > 0 and 2 * count(first - 1) >= RANK_PAGE:
+        first -= 1
+    above = mine - 1 - me * RANK_PAGE   # 自分のページの、自分より上の人数。半分も見えていなければ取れていない（まざった人だけ）
+    if 2 * sum(1 for r in pages.get(me, ()) if r < mine) < above or (me not in pages and first == me):
+        return None
+    while last + 1 in pages:
+        if 2 * count(last + 1) < RANK_PAGE:
+            # 国の最後のページ（途中まで）か、隣のページからまざった人か: まざっただけなら、人数の合計がここまでのページの分を超えない
+            people = 1 + sum(count(i) for i in range(first, last + 2))
+            if people <= (last + 1 - first) * RANK_PAGE or 2 * count(last + 1) < max(pages[last + 1]) - (last + 1) * RANK_PAGE:
+                break
+        last += 1
+    return first * RANK_PAGE + 1, (last + 1) * RANK_PAGE if last + 1 in pages else max([*pages.get(last, ()), mine])
+
+
+def _ranking_of(store, me, t):
+    """取得の回 t の国内ランキング {at, rank（自分の順位）, lo, hi（_seen_range）, rows（自分のほかの人 {player_id: (PP, 順位)}）, top（範囲の
+    一番上の人の PP。自分のこともある。分からなければ None）}。ランキングが取れていない回は None"""
+    rows = {r['player_id']: (r['pp'], r['country_rank']) for r in store.q(
+        'SELECT player_id, pp, country_rank FROM player_snapshots WHERE run_at=? AND country_rank > 0', (t,))}
+    mine = rows.pop(me['player_id'], None)
+    seen = _seen_range([r for _, r in rows.values()], mine[1]) if mine else None
+    if not seen:
+        return None
+    top = min(((r, pp) for pp, r in [*rows.values(), mine] if r >= seen[0] and pp is not None), default=None)
+    return {'at': t, 'rank': mine[1], 'lo': seen[0], 'hi': seen[1], 'rows': rows, 'top': top[1] if top else None}
+
+
+def _rank_step(a, b):
+    """続いた 2 つの取得の回 a → b（_ranking_of）で、自分の国内順位が動いた内訳。順位は「自分より上の人数＋1」なので、動いた数は、上に増えた人の数 −
+    上から減った人の数と同じになる。それを、両方の回で見えている一番上の順位 lo（大きい方の lo）を境に分ける:
+      passed・passedBy: 両方の回で見えていて、自分が抜いた人・自分を抜いた人（_compare と同じ決め方＝変える時は両方）
+      inNew・inGone: 境から自分までの間に新しく見えた人・見えなくなった人
+      out: 境より上での差し引きの増減（＋は増えた）
+    境から下は b で lo 位から順に並ぶので、境より上で 1 人増えると、境のすぐ上にいた人が押し下げられて範囲に入ってくる。a で見えず b で自分より上に
+    見えた人は、PP が a の範囲の一番上の人以上なら、そうして入ってきた人（out の ＋1）。それより低い人は、前から居れば a で見えていたはずなので inNew。
+    見えなくなった人も同じ（PP が b の範囲の一番上の人以上なら、上へ押し上げられただけ＝out の −1）。PP が分からない人は inNew・inGone。
+    範囲が 1 位からなら、その上は無いので out は 0。
+    rest は、足しても順位の動きと合わない分（取得している間に順位が動いて、抜け・重なりがある時。どれにも寄せない）。
+    自分の順位が片方の回の範囲の外にある時（1 回で大きく動いた時。前の範囲より上まで上がった・下まで下がったなど）は、抜いた人・抜かれた人の
+    多くが片方の回にしかいないので分けない（apart が True。out などは数えない）"""
+    ra, rb, lo = a['rank'], b['rank'], max(a['lo'], b['lo'])
+    both = [(pid, a['rows'][pid][1], r) for pid, (_, r) in b['rows'].items() if pid in a['rows']]
+    passed = {pid for pid, x, y in both if x < ra and y > rb}
+    passed_by = {pid for pid, x, y in both if x > ra and y < rb}
+    out = {'from': ra, 'to': rb, 'lo': lo, 'passed': passed, 'passedBy': passed_by, 'inNew': [], 'inGone': [], 'out': 0, 'rest': 0, 'apart': False}
+
+    def from_above(p, r):   # r（a か b）で見えなかった人が、r の範囲より上にいたか
+        return r['lo'] > 1 and p is not None and r['top'] is not None and p >= r['top']
+    in_a = {pid for pid, (_, r) in a['rows'].items() if lo <= r < ra}     # 境から自分までの間にいた人（順位の動き＝この人数の差）
+    in_b = {pid for pid, (_, r) in b['rows'].items() if lo <= r < rb}
+
+    def below(r, other, pids):   # r の範囲の下の端（国の最後の順位でない時）より下に、r で見えなかった人がいるか（自分もそれより下）
+        return r['hi'] % RANK_PAGE == 0 and any(pid not in r['rows'] and other['rows'][pid][1] > r['hi'] for pid in pids)
+    if lo > min(ra, rb) or below(a, b, in_b) or below(b, a, in_a):
+        return {**out, 'apart': True}
+    for pid in in_b - in_a:
+        pp, r = b['rows'][pid]
+        if pid in a['rows']:
+            out['out'] += a['rows'][pid][1] < lo            # 境より上にいた人が下がってきた（自分より下にいた人は passedBy）
+        elif from_above(pp, a):
+            out['out'] += 1
+        else:
+            out['inNew'].append((pid, r))
+    for pid in in_a - in_b:
+        pp, r = a['rows'][pid]
+        if pid in b['rows']:
+            out['out'] -= b['rows'][pid][1] < lo            # 境より上へ上がった（自分より下に下がった人は passed）
+        elif from_above(pp, b):
+            out['out'] -= 1
+        else:
+            out['inGone'].append((pid, r))
+    # 境より上へ（から）自分を抜いた・自分が抜いた人は、名前の分かる方で数えたので、境より上の増減からは引く
+    out['out'] += sum(1 for pid in passed if a['rows'][pid][1] < lo) - sum(1 for pid in passed_by if b['rows'][pid][1] < lo)
+    out['rest'] = rb - ra - (len(passed_by) - len(passed) + len(out['inNew']) - len(out['inGone']) + out['out'])
+    for k in ('inNew', 'inGone'):
+        out[k].sort(key=lambda x: x[1])
+    return out
+
+
+def _rank_why(store, me, chg, runs):
+    """「抜かれた人」の一覧だけでは分からない、国内順位が下がった理由（「抜かれた人」の欄の中に短く出す。順位は自分の上下のページだけを取るので、範囲の
+    外で人が増えると、誰にも抜かれていないのに順位が下がって見えた。2026-12-17 の利用者の要望で、ずれがある時だけの短い形にした）。
+    chg は「前回からの変化」の比べた結果（_compare）、runs は比べる回から今までの取得の回（新しい順）。見るのは自分の順位が動いた一番新しい回だけ
+    （ランキングが取れなかった回は飛ばして、その前の回と比べる）で、上がった時と、下がった数がその回に抜かれて一覧に出ている人で足りる時は None。
+    返り値: at（その回）・from・to（順位）・lo・hi（取得した範囲。lo は増減を分けた境）・out（lo 位より上で増えた数）・inNew（範囲の中に新しく見えた人）・
+    back（この間に抜いた後に抜き返された人。一覧は比べる回と今だけを比べるので出ない）・also（ほかの、一覧に出ていない抜かれた人）。
+    out・inNew・back・also がどれも無ければ、下がった分の内訳が分からない（_rank_step の rest・apart）。
+    none は、比べる回から今までに、範囲の中では誰にも抜かれていないと言い切れるか（範囲の外で抜かれたかもしれないので「ありません」とは
+    言えない。2026-12-17 の利用者の指摘）: 比べる回と今を直に比べて、自分より上に来た人も、合わない分も無い時だけ True"""
+    new = now = None
+    for t in runs:
+        old = _ranking_of(store, me, t)
+        if old and new and old['rank'] != new['rank']:
+            break
+        new = old or new
+        now = now or new
+    else:
+        return None
+    x = _rank_step(old, new)
+    if x['to'] - x['from'] <= len(x['passedBy'] & chg['passedByIds']):
+        return None
+    hidden = [] if x['apart'] else sorted(((pid, new['rows'][pid][1]) for pid in x['passedBy'] - chg['passedByIds']), key=lambda v: v[1])
+    was_above = {pid for pid, _ in hidden if 0 < (chg['prev'].get(pid) or 0) < (chg['myPrev'] or 0)}   # 比べる回では自分より上にいた
+    rows = {'inNew': x['inNew'], 'back': [v for v in hidden if v[0] in was_above], 'also': [v for v in hidden if v[0] not in was_above]}
+    base = _ranking_of(store, me, runs[-1])
+    whole = _rank_step(base, now) if base else None
+    none = bool(whole) and not (any(rows.values()) or chg['passedByIds'] or whole['passedBy'] or whole['inNew'] or whole['rest'] or whole['apart'])
+    ids = [pid for v in rows.values() for pid, _ in v]
+    names = {r['player_id']: r['name'] for r in store.q('SELECT player_id, name FROM players WHERE player_id IN (%s)'
+                                                        % ','.join('?' * len(ids)), ids)} if ids else {}
+    return {'at': new['at'], 'from': x['from'], 'to': x['to'], 'lo': new['lo'] if x['apart'] else x['lo'], 'hi': new['hi'], 'out': max(0, x['out']), 'none': none,
+            **{k: [{'name': names.get(pid) or pid, 'countryRank': r} for pid, r in v] for k, v in rows.items()}}
 
 
 def _changes(store, me, ranking_at, run_at):
@@ -133,16 +262,18 @@ def _changes(store, me, ranking_at, run_at):
     runs = [r['run_at'] for r in store.q('SELECT DISTINCT run_at FROM player_snapshots WHERE player_id=? AND run_at < ? '
                                          'ORDER BY run_at DESC LIMIT ?', (me['player_id'], run_at, CHANGE_LOOKBACK))] if run_at else []
     if not runs:
-        return {'prev': {}, 'prevAt': None, 'myPrev': None, 'improved': [], 'improvedGain': 0.0, 'passed': [], 'passedBy': []}
+        return {'prev': {}, 'prevAt': None, 'myPrev': None, 'improved': [], 'improvedGain': 0.0, 'passed': [], 'passedBy': [], 'rankWhy': None}
     players = store.q('SELECT player_id, name, pp, country_rank FROM players WHERE country=? AND seen_at=?', (me['country'], ranking_at))
     first = moved = None
     for t in runs:
         c = _compare(store, me, players, t)
         if c['improved']:
-            return c
+            break
         first = first or c
         moved = moved or (c if c['changed'] else None)
-    return moved or first
+    else:
+        c = moved or first
+    return {**c, 'rankWhy': _rank_why(store, me, c, [run_at] + [t for t in runs if t >= c['prevAt']])}
 
 
 def _at_export(store, me):
@@ -270,6 +401,7 @@ def home(store, settings):
                'exportPp': mine.get('pp'), 'exportRank': mine.get('rank'), 'exportCountryRank': mine.get('country_rank')},
         'target': target_out, 'neighbors': near, 'poolPp': pool_pp,
         'improved': improved, 'improvedGain': chg['improvedGain'], 'passed': chg['passed'], 'passedBy': chg['passedBy'],
+        'rankWhy': chg['rankWhy'],
         'dataAt': run_at, 'prevAt': chg['prevAt'], 'sinceExport': since,
         'ppCheck': {'api': me['pp'], 'calc': calc, 'ok': calc is None or abs(calc - me['pp']) < 0.5},
         'history': store.q('SELECT date, pp, country_rank AS countryRank FROM self_history ORDER BY date DESC LIMIT 60'),

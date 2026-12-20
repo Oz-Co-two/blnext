@@ -24,7 +24,7 @@ def data_url(path):
 
 def open_dialog(ui, sel='.recSum .coverBtn'):
     ui.click_sel(sel)
-    ui.until(f"{TILES}.length===6", what='画像を選ぶ小さな画面のタイル')
+    ui.until(f"{TILES}.length===12", what='画像を選ぶ小さな画面のタイル')
 
 
 def test_pick_color_from_recommend(ui):
@@ -34,10 +34,10 @@ def test_pick_color_from_recommend(ui):
     open_dialog(ui)
     assert ui.js(f"{DLG}.querySelector('h2').innerText") == 'プレイリストの画像'
     assert '「スタンダード」のセット' in ui.js(f"{DLG}.innerText")
-    # アプリのアイコン（緑）と用意した5色。今の画像（アプリのアイコン）に印・読み込んだ画像のタイルは無い
-    assert ui.js(f"{TILES}.map(b=>b.innerText.trim())") == ['緑', '青', '紫', '橙', '赤', '灰']
+    # アプリのアイコン（緑）と用意した11色。今の画像（アプリのアイコン）に印・読み込んだ画像のタイルは無い
+    assert ui.js(f"{TILES}.map(b=>b.innerText.trim())") == ['緑', '青', '紫', '橙', '赤', '灰', '水色', '黄緑', '黄', 'ピンク', '茶', '黒']
     assert ui.js(f"{TILES}.map(b=>b.querySelector('img').getAttribute('src'))") == [
-        'icons/app.png'] + [f'icons/covers/{n}.png' for n in ('blue', 'purple', 'orange', 'red', 'slate')]
+        'icons/app.png'] + [f'icons/covers/{n}.png' for n in ui.serve.COVER_PRESETS]
     assert ui.js(ON) == ['app']
     assert ui.js("document.activeElement.dataset.cover") == 'app'   # 今の画像のタイルへ
     assert ui.js("document.querySelectorAll('.coverDlg .coverCustom .coverTile').length") == 0
@@ -84,7 +84,7 @@ def test_keyboard(ui):
     ui.open('recommend')
     ui.js("document.querySelector('.recSum .coverBtn').focus()")
     enter(ui)
-    ui.until(f"{TILES}.length===6", what='Enter で開く')
+    ui.until(f"{TILES}.length===12", what='Enter で開く')
     assert ui.js("document.activeElement.dataset.cover") == 'app'
     ui.key('Tab')
     ui.key('Tab')
@@ -94,9 +94,8 @@ def test_keyboard(ui):
     ui.key('Tab')
     ui.key(' ')
     ui.until(f"JSON.stringify({ON})==='[\"orange\"]'", what='スペースで橙')
-    ui.key('Tab')
-    ui.key('Tab')
-    ui.key('Tab')
+    for _ in range(9):   # 赤・灰・2段目の6色の次
+        ui.key('Tab')
     assert ui.js("document.activeElement.classList.contains('coverFileBtn')")   # タイルの次は「ファイルから読み込む…」
     ui.key('Tab')
     assert ui.js("document.activeElement.classList.contains('coverClose')")

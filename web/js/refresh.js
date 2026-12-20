@@ -5,11 +5,12 @@ import { $, h } from './util.js';
 
 const PHASES = {
   self: '自分の情報', ranking: '国内ランキング', mapsCheck: 'ランク譜面の変化の確認', maps: 'ランク譜面の一覧', selfScores: '自分のスコア',
-  attempts: '挑戦の記録', history: '順位の推移', pool: '比較対象のスコア',
+  attempts: '挑戦の記録', history: '順位の推移', pool: '比較対象のスコア', practice: '課題曲リストのランク外の曲の記録',
   // ScoreSaber（設定に ScoreSaber のプレイヤーがある時だけ、BeatLeader と並べて取る。core/fetch/ss_refresh.py）
   ssSelf: 'ScoreSaber の自分の情報', ssRanking: 'ScoreSaber の国内ランキング', ssHistory: 'ScoreSaber の順位の推移',
   ssMapsCheck: 'ScoreSaber のランク譜面の変化の確認', ssMaps: 'ScoreSaber のランク譜面の一覧', ssSelfScores: 'ScoreSaber の自分のスコア',
-  ssFill: 'ScoreSaber の新しいランク譜面のスコア', ssPool: 'ScoreSaber の比較対象のスコア',
+  ssFill: 'ScoreSaber の新しいランク譜面のスコア', ssPool: 'ScoreSaber の比較対象のスコア', ssCurves: 'ScoreSaber の PP の曲線',
+  ssLists: 'ScoreSaber のセットの作り直し',   // 取得の後の、枠の切り替え（PPv3）の仕上げ（serve.py の ss_realm_followup）
 };
 const ERRORS = {
   offline: 'BeatLeader につながりません。前回までのデータで表示しています。',

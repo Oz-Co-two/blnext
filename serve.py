@@ -2,16 +2,17 @@
 # app.py が空きポートでスレッド起動して pywebview で表示する。開発中は `python serve.py` 単体で起動し、
 # 表示される合言葉付きの URL を普通のブラウザ（Edge/Chrome）で開いて確認できる。
 # 骨組みは NLM（Non-Linear Mapper Oz-Co2版）の serve.py を流用した。
-import base64, binascii, hmac, http.server, json, logging, os, platform, posixpath, secrets, sys, threading, time
+import base64, binascii, hmac, http.server, json, logging, os, platform, posixpath, secrets, sys, threading, time, types
 from urllib.parse import quote, unquote, urlencode, urlsplit
 
-from core import app_update, langpack, launch, logs, review, sources, views
+from core import app_update, langpack, launch, logs, practice, practice_collect, review, sources, views
+from core import local_songs
 from core.estimate.assemble import RUNNERS_UP, assemble, auto_star_ranges, read_other_plays
 from core.estimate import order
 from core.estimate.engine import Engine, model_key
 from core.estimate.recommend import beyond_drop
 from core.output import bplist, bsfind, oneclick
-from core.fetch import avatar as player_avatar, beatleader as bl, cover as song_cover, my_replay, replay, scoresaber as ssapi, site_icon
+from core.fetch import avatar as player_avatar, beatleader as bl, beatsaver, cover as song_cover, my_replay, replay, scoresaber as ssapi, site_icon, ss_refresh
 from core.fetch.http import BLClient, NetError
 from core.fetch.refresh import Refresher
 from core.settings import (DIFFICULTY, DIFFICULTY_SET_DEFAULT, DIFFICULTY_SET_SIZE, INITIAL_SET_SIZE, MAX_ARCHIVED,
@@ -108,11 +109,16 @@ def _never_keys():
 
 
 REFRESHER = Refresher(STORE, SETTINGS, lambda: BLClient(USER_AGENT), on_finish=lambda: warm_engine(),
-                      ss_store=lambda: _ss()[0], ss_client_factory=lambda: ssapi.SSClient(USER_AGENT))
+                      ss_store=lambda: _ss()[0], ss_client_factory=lambda: ssapi.SSClient(USER_AGENT), practice=lambda: PRACTICE,
+                      before_finish=lambda r: _after_ss_switch(r))
 # 画面で押した曲の「自分のリプレイ」のページ（core/fetch/my_replay.py）。通信は取得（REFRESHER）とは別の、画面の答え用の口（quick）。
 # 設定と DB は使う時に読む（テストが SETTINGS・STORE・SS_STORE を差し替える）
 MY_REPLAYS = my_replay.MyReplays(lambda: SETTINGS, {sources.BL: lambda: STORE, sources.SS: lambda: _ss_if_any()},
                                  {sources.BL: lambda: BLClient(USER_AGENT, quick=True), sources.SS: lambda: ssapi.SSClient(USER_AGENT, quick=True)})
+# 課題曲リスト（core/practice.py。下の practice/*）。今までのセットとは別の物で、持つ所は BeatLeader の DB。設定・DB・推定は使う時に読む
+PRACTICE = practice.Practice(lambda: SETTINGS, {sources.BL: lambda: STORE, sources.SS: lambda: _ss_if_any()}, lambda: _practice_est())
+# 課題曲リストの曲を集める（ゲームのプレイリストからの取り込み・探す）と、手元に無い曲を調べる BeatSaver の口
+COLLECT = practice_collect.Collector(PRACTICE, beatsaver.BeatSaver(lambda: STORE, USER_AGENT))
 # おすすめ画面での一時的な操作（外す・次点と入れ替える）。セットごと・アプリを閉じるまで。固定・今後出さないは DB（user_marks）に残す
 SESSION = {}   # セットの id → {'removed': set, 'added': set}
 _session_lock = threading.Lock()
@@ -120,6 +126,9 @@ SHELF = oneclick.Shelf()   # ワンクリックで一時的に配るプレイリ
 # 曲のカバー画像（/cover/<ハッシュ>.jpg。BeatSaver の CDN から取って data/song_covers/ にためる。core/fetch/cover.py）
 SONG_COVERS = song_cover.Covers(os.path.join(DATA_DIR, 'data', 'song_covers'), USER_AGENT)
 NO_COVER = os.path.join(WEB_DIR, 'icons', 'no-cover.svg')   # 取れなかった時の代わりの絵（画面も hash が無い時に使う）
+# 手元（Beat Saber のフォルダ）にある曲と、その音（曲の画像の ▶。core/local_songs.py・下の songs/local・song/play・GET /song/<番号>）
+LOCAL_SONGS = local_songs.LocalSongs(lambda: SETTINGS, os.path.join(DATA_DIR, 'data', 'local_songs.json'))
+SONG_TICKETS = local_songs.Tickets()
 # 自分のアバター画像（ホームのプロフィールのカード。DB の players.avatar の URL から取って data/avatars/ にためる。core/fetch/avatar.py）。
 # 画面へは合言葉の要る API（home/avatar）が data: URL で返す（合言葉なしで返す口は増やさない）
 AVATARS = player_avatar.Avatars(os.path.join(DATA_DIR, 'data', 'avatars'), USER_AGENT)
@@ -140,7 +149,7 @@ UPDATER = app_update.Updater(BASE_DIR, DATA_DIR, FROZEN)   # アプリ内の更�
 #     fetch/XHR に自動で付ける。Cookie では渡さない（127.0.0.1 の Cookie はポートを区別せず、別ポートのページへ漏れる）。
 #     合言葉なしで返すのは PUBLIC_* の静的ファイル（<script src>・<link>・<img>・import() はヘッダーを付けられない）と、
 #     ワンクリックのプレイリスト（/oneclick/。URL の中の推測できない合言葉で守る）と、曲のカバー画像（/cover/。中身は BeatSaver の
-#     公開の画像だけ）だけ。
+#     公開の画像だけ）と、手元の曲の音（/song/。合言葉の要る API が渡した推測できない番号で守る）だけ。
 #     守る場所を列挙すると取りこぼすので、返してよい物だけを列挙する。画面がヘッダー無しで読み込む物を新しいフォルダに置いたら足す
 ALLOWED_HOSTS = {'127.0.0.1', 'localhost', '::1'} | {
     h.strip().lower() for h in (os.environ.get('BLN_ALLOWED_HOSTS') or '').split(',') if h.strip()}
@@ -205,11 +214,19 @@ def last_run_at(player_id):
 
 def should_auto_refresh(v, now=None):
     """起動時に自動で取得するか: 前回の取得から auto_refresh_hours 以上たっている（0 なら毎回）か、まだ取得していない時だけ。
-    それより近ければ取らない（画面の「更新」を押した時だけ取る）。ネットに出ない設定（テスト）では取らない"""
+    それより近ければ取らない（画面の「更新」を押した時だけ取る）。ネットに出ない設定（テスト）では取らない。
+    ScoreSaber のデータが前の枠のまま・枠を切り替えた後の取り直しが途中の時は、間隔に関係なく取る（_ss_switch_due。自動の取得を
+    切る設定は無い＝間隔だけなので、次に起動した時に必ず入れ替わる）"""
     if not v['player_id'] or os.environ.get('BLN_NO_NET') == '1':
         return False
     last = last_run_at(v['player_id'])
-    return last is None or (now or time.time()) - last >= v['auto_refresh_hours'] * 3600
+    return last is None or (now or time.time()) - last >= v['auto_refresh_hours'] * 3600 or _ss_switch_due(v)
+
+
+def _ss_switch_due(v):
+    """ScoreSaber を使っていて、DB が前の枠のデータのまま（ss_refresh.old_realm）か、枠を切り替えた後の取り直しが最後まで済んでいないか"""
+    st = _ss_if_any() if v['ss_player_id'] else None
+    return st is not None and (ss_refresh.old_realm(st) or bool(st.meta('realm_todo') and st.meta('last_run_at') is None))
 
 
 @api('status')
@@ -222,6 +239,7 @@ def _api_status(body):
             'group': _group_ids(),   # 開いているセットの取り先の組のセット（交互に選ぶ順。画面の「組を交互に選び直す」）
             'ssPlayerId': v['ss_player_id'],   # ScoreSaber のプレイヤー（空＝使わない。タブの印・セットを足す時の取り先の欄）
             'archivedCount': len(SETTINGS.presets(brief=True, archived=True)),   # アーカイブしたセットの数（タブの並びの「アーカイブ」のボタン）
+            **_practice_tabs(),   # 課題曲リストのタブ
             'setup': _setup_state(v), 'updateCheck': v['update_check'], 'justUpdated': UPDATER.just_updated,
             'statsPrivate': STORE.meta('stats_public') == '0', 'statsNotice': v['stats_notice'],
             # ScoreSaber の準備（web/js/sssetup.js）: 起動した時に「ScoreSaber も使いますか？」と聞くか（1回だけ）・途中で閉じた準備の続き
@@ -294,6 +312,8 @@ def _api_settings_save(body):
     if isinstance(changes, dict) and 'source' in changes:
         _check_source(changes['source'], changes)
         switch = changes['source'] != _source(_view(body))
+    if isinstance(changes, dict) and str(changes.get('output_filename')).lower() in PRACTICE.files():   # 課題曲リストのファイルを上書きし合わない
+        raise ApiError('duplicate-filename', key='output_filename')
     v = _settings_call(SETTINGS.update, changes, preset=preset)
     stars = None
     if switch:
@@ -332,8 +352,8 @@ def _source_arg(body):
 
 
 def _refill_stars(view):
-    """取り先を変えたセットの★の範囲を、新しい取り先のデータで入れ直す（同じ譜面で BeatLeader の★は ScoreSaber の約 1.15 倍で、
-    同じ数字の範囲のままだと範囲より上・下の曲ばかりになる）。難しさの段階が分かるセットは、その取り先の自己ベストの★から決めた
+    """取り先を変えたセットの★の範囲を、新しい取り先のデータで入れ直す（同じ譜面でも BeatLeader と ScoreSaber で★が違い、
+    同じ数字の範囲のままだと範囲より上・下の曲ばかりになることがある）。難しさの段階が分かるセットは、その取り先の自己ベストの★から決めた
     その段階の範囲（assemble.auto_star_ranges。初回の準備と同じ）、分からない・データが足りなければ 下限 0（自動）・上限 0（無し）。
     ★の範囲を入れていないセット（下限も上限も 0）はそのまま（数字が無いので、どちらの★でも同じ意味）。
     返り値 (新しい値, {min, max, level: 段階の範囲で入れたらその段階・ほかは None, noData: 取り先のデータが無い, kept: 触らなかった})"""
@@ -482,14 +502,15 @@ def _api_presets_open(body):
     return {'activePreset': SETTINGS.active_preset()}
 
 
-# ---- プレイリストの画像（セットごと） ----
+# ---- プレイリストの画像（セット・課題曲リストごと） ----
+# どれの画像かは what で渡す: セットの id（文字）か、課題曲リストの番号（数）。export_for_file などと同じ分け方
 COVER_MAX = 2 * 1024 * 1024
 PNG_SIG, JPEG_SIG = b'\x89PNG\r\n\x1a\n', b'\xff\xd8\xff'
 
 
-def cover_of(preset):
+def cover_of(what):
     """(画像のバイト列, 'image/png'|'image/jpeg', 選んだ画像か)。選んでいなければアプリのアイコン"""
-    path = SETTINGS.cover_path(preset)
+    path = PRACTICE.cover_path(what) if isinstance(what, int) else SETTINGS.cover_path(what)
     try:
         if path:
             with open(path, 'rb') as f:
@@ -501,7 +522,7 @@ def cover_of(preset):
 
 
 # 用意した画像（アプリのアイコンの色違い。web/icons/covers/<名前>.png。tools/make_icons.py が作る）。画面からは名前だけを受け取る
-COVER_PRESETS = ('blue', 'purple', 'orange', 'red', 'slate')
+COVER_PRESETS = ('blue', 'purple', 'orange', 'red', 'slate', 'sky', 'lime', 'yellow', 'pink', 'brown', 'black')
 DIFFICULTY_COVERS = {'steady': 'blue', 'challenge': 'red'}   # 難しさ違いのセットを作る時の画像（標準は写したセットのまま）
 
 
@@ -510,8 +531,16 @@ def _cover_preset_bytes(name):
         return f.read()
 
 
-def _set_cover_preset(pid, name):
-    _settings_call(SETTINGS.set_cover, pid, _cover_preset_bytes(name), 'png')
+def _put_cover(what, data, ext='png'):
+    """画像を置く。data が None ならアプリのアイコンに戻す"""
+    if isinstance(what, int):
+        _practice_call(PRACTICE.set_cover, what, data, ext)
+    else:
+        _settings_call(SETTINGS.set_cover, what, data, ext)
+
+
+def _set_cover_preset(what, name):
+    _put_cover(what, _cover_preset_bytes(name))
 
 
 def _color_difficulty_sets(levels, ids):
@@ -521,12 +550,18 @@ def _color_difficulty_sets(levels, ids):
             _set_cover_preset(pid, DIFFICULTY_COVERS[level])
 
 
-@api('cover/get')
-def _api_cover_get(body):
-    """そのセットの画像。choice は今の画像がどれか（'app'＝アプリのアイコン・用意した画像の名前・None＝読み込んだ画像）、
+def _cover_arg(body):
+    """本体から、どれの画像か: list があれば課題曲リストの番号、無ければセット（preset。省けば画面で開いているセット）の id。
+    list がおかしい時はエラーにする（セットの画像に落として変えてしまわない）"""
+    if 'list' in body:
+        return _practice_call(PRACTICE.get, body['list'])['id']
+    return _view(body).preset
+
+
+def _cover_state(what):
+    """画面に渡す今の画像。choice は今の画像がどれか（'app'＝アプリのアイコン・用意した画像の名前・None＝読み込んだ画像）、
     presets は用意した画像の名前（画面は icons/covers/<名前>.png で見せる）"""
-    view = _view(body)
-    data, typ, custom = cover_of(view.preset)
+    data, typ, custom = cover_of(what)
     choice = 'app' if not custom else None
     if custom and data:
         for name in COVER_PRESETS:
@@ -540,27 +575,33 @@ def _api_cover_get(body):
             'choice': choice, 'presets': list(COVER_PRESETS)}
 
 
+@api('cover/get')
+def _api_cover_get(body):
+    """セットか課題曲リスト（_cover_arg。下の3つも同じ）の今の画像"""
+    return _cover_state(_cover_arg(body))
+
+
 @api('cover/preset')
 def _api_cover_preset(body):
-    """用意した画像（COVER_PRESETS の名前）をそのセットの画像にする。名前が 'app' ならアプリのアイコンに戻す"""
-    view = _view(body)
+    """用意した画像（COVER_PRESETS の名前）にする。名前が 'app' ならアプリのアイコンに戻す"""
+    what = _cover_arg(body)
     name = body.get('name')
     if name == 'app':
-        _settings_call(SETTINGS.set_cover, view.preset, None, 'png')
+        _put_cover(what, None)
     elif name in COVER_PRESETS:
         try:
-            _set_cover_preset(view.preset, name)
+            _set_cover_preset(what, name)
         except OSError:
             raise ApiError('bad-image')
     else:
         raise ApiError('bad-request')
-    return _api_cover_get({'preset': view.preset})
+    return _cover_state(what)
 
 
 @api('cover/set')
 def _api_cover_set(body):
     """画像を置く。画面が正方形に切り抜いて縮めた PNG/JPEG を base64 で送る（場所ではなく中身。種類と大きさは Python が確かめる）"""
-    view = _view(body)
+    what = _cover_arg(body)
     data = body.get('data')
     if not isinstance(data, str) or len(data) > COVER_MAX * 4 // 3 + 8:
         raise ApiError('bad-image')
@@ -571,15 +612,15 @@ def _api_cover_set(body):
     ext = 'png' if raw.startswith(PNG_SIG) else 'jpg' if raw.startswith(JPEG_SIG) else None
     if not ext or len(raw) > COVER_MAX:
         raise ApiError('bad-image')
-    _settings_call(SETTINGS.set_cover, view.preset, raw, ext)
-    return _api_cover_get({'preset': view.preset})
+    _put_cover(what, raw, ext)
+    return _cover_state(what)
 
 
 @api('cover/clear')
 def _api_cover_clear(body):
-    view = _view(body)
-    _settings_call(SETTINGS.set_cover, view.preset, None, 'png')
-    return _api_cover_get({'preset': view.preset})
+    what = _cover_arg(body)
+    _put_cover(what, None)
+    return _cover_state(what)
 
 
 @api('players/search')
@@ -807,9 +848,9 @@ def _ss_start(v):
 
 
 def ss_last_run_at(pid):
-    """ScoreSaber の取得が最後まで済んだ回の時刻（そのプレイヤーの物でなければ・まだなら None。テストは差し替える）"""
+    """ScoreSaber の取得が最後まで済んだ回の時刻（そのプレイヤーの物でなければ・まだなら・前の枠のデータのままなら None。テストは差し替える）"""
     st = _ss_if_any()
-    if st is None or not pid:
+    if st is None or not pid or ss_refresh.old_realm(st):
         return None
     t = int(st.meta('last_run_at') or 0)
     return t if t and st.meta('last_run_player') == pid else None
@@ -877,6 +918,71 @@ def _api_ss_setup_lists(body):
     return {'sets': out, 'made': ids, 'full': full}
 
 
+# ---- ScoreSaber の枠を切り替えた後（core/fetch/ss_refresh.py の _switch。前の枠 → PPv3。2026-12-20） ----
+# ★の目盛りが変わるので、取り直しが最後まで済んだ後に1回だけ、ScoreSaber のセットの★の範囲を入れ直し、使っているセットのリストを作り直す。
+# する事は ScoreSaber の DB の meta の realm_todo に残っているので、途中で落ちても次の起動（start_warm）か取得の終わりに続きをする
+_realm_lock = threading.Lock()
+
+
+def _realm_ranges(todo):
+    """ScoreSaber のセット（アーカイブも）の新しい★の範囲 {セットの id: [下限, 上限]}。枠を切り替えた時から★の範囲を変えていない、範囲のあるセットだけ。
+    自動で入れた範囲のままのセット（todo の auto。ss_refresh の _auto_sets）は、新しいデータから決めたその段階の範囲（_refill_stars と同じ
+    auto_star_ranges）、利用者が自分で決めた範囲・データが足りないセットは、同じ数字の所の譜面の新しい★（ss_refresh.new_star。0＝自動・無しは 0 のまま）"""
+    out = {}
+    for p in SETTINGS.presets() + SETTINGS.presets(archived=True):
+        v = p['values']
+        was = [v['star_min'], v['star_max']]
+        if p['source'] != sources.SS or not any(was) or todo['sets'].get(p['id']) != was:
+            continue
+        rng = None
+        if p['id'] in todo['auto']:
+            try:
+                model, est = _ss()[1].get(types.SimpleNamespace(values=lambda: v, get=v.get))
+                rng = (auto_star_ranges(est, model, v['modes']) or {}).get(difficulty_of(v)) if model is not None else None
+            except Exception:
+                log.exception('star range of %s failed', p['id'])
+        if rng is None:
+            lo, hi = (round(ss_refresh.new_star(todo['stars'], x), 1) for x in was)
+            rng = (lo if not hi or lo < hi else max(0, round(hi - 0.1, 1)), hi)   # 丸めて同じ値になっても 下限 < 上限
+        out[p['id']] = [min(SPEC['star_max']['max'], x) for x in rng]
+    return out
+
+
+def ss_realm_followup(progress=None):
+    """枠を切り替えた後の、★の範囲とリストの入れ直し（する事があって、取り直しが最後まで済んでいる時だけ。返り値はしたか）。
+    新しい範囲は先に meta（realm_todo の plan）へ残してから設定に書く: 設定と DB は別のファイルなので、間で落ちた時に、もう変えたセットをもう一度
+    変えない（move_star_ranges は、今の範囲が切り替えた時と同じセットだけを変える）。リストは「全部のセットを作り直す」の ScoreSaber の分と同じ"""
+    with _realm_lock:
+        pid = SETTINGS.values()['ss_player_id']
+        st = _ss_if_any() if pid else None
+        todo = st.meta_json('realm_todo') if st is not None else None
+        if not todo or ss_last_run_at(pid) is None:
+            return False
+        if progress:
+            progress()
+        if 'plan' not in todo:
+            todo['plan'] = _realm_ranges(todo)
+            st.set_meta('realm_todo', json.dumps(todo))
+        SETTINGS.move_star_ranges({p: (todo['sets'][p], new) for p, new in todo['plan'].items()})
+        out = _rebuild_all(sources.SS)
+        log.info('scoresaber realm switched: star ranges %s, lists %s', todo['plan'], {k: out[k] for k in ('groups', 'single', 'failed')})
+        with st.tx():
+            st.set_meta('realm_todo', None)
+            st.set_meta('realm_note', 1)   # まだ知らせていない（_after_ss_switch）
+        return True
+
+
+def _after_ss_switch(r):
+    """取得の最後（画面に終わったと知らせる前。Refresher の before_finish）に、枠を切り替えた後の入れ直しをして、1回だけ知らせる（ss-ppv3）。
+    取得が失敗・中止の時は、その知らせの方が出るので、次にうまくいった時に知らせる"""
+    ss_realm_followup(lambda: r._ss_phase('ssLists'))
+    st = _ss_if_any() if SETTINGS.values()['ss_player_id'] else None
+    p = r.progress()
+    if st is not None and st.meta('realm_note') and not p['error'] and not p['cancelled']:
+        st.set_meta('realm_note', None)
+        r._notice('ss-ppv3')
+
+
 @api('refresh/start')
 def _api_refresh_start(body):
     return {'progress': REFRESHER.start()}
@@ -926,8 +1032,14 @@ def start_warm():
     """アプリを起動した時に、推定を裏で先に作り始める（warm_engine）。起動しても取得しない時（前回の取得から間が短い）に、最初に
     プレイリストの画面を開いて待たせないため。取得する時も、譜面ごとの PP の曲線を取得の間に作っておけるので、取得の後に先に作る分が
     速く終わる（取得はほとんど通信を待っているので、取得を遅くしない）。画面を出す起動だけ（app.py の main・このファイルを直に起動した時）。
-    テストのサーバー（make_server）では始めない"""
-    th = threading.Thread(target=warm_engine, name='warm', daemon=True)
+    テストのサーバー（make_server）では始めない。ScoreSaber の枠を切り替えた後の入れ直しが残っていれば（その途中で落ちた時）、先に済ませる"""
+    def work():
+        try:
+            ss_realm_followup()
+        except Exception:
+            log.exception('scoresaber realm followup failed')
+        warm_engine()
+    th = threading.Thread(target=work, name='warm', daemon=True)
     th.start()
     return th
 
@@ -1002,7 +1114,7 @@ _LIST_KEYS = ('slots', 'short', 'counts', 'summary', 'filters', 'similarCount', 
 # リストの中身に効かない設定（変えても作り直さない）
 _NOT_LIST_KEYS = ('neighbor_display', 'beat_saber_dir', 'playerdata_path', 'output_filename', 'playlist_title',
                   'auto_refresh_hours', 'fetch_song_details', 'update_check', 'update_skip', 'stats_notice', 'lang', 'ui_scale', 'active_preset',
-                  'home_source', 'ss_target_country_rank', 'home_improved_width')
+                  'home_source', 'ss_target_country_rank', 'home_improved_width', 'play_volume')
 
 
 def _item(c):
@@ -1307,7 +1419,13 @@ def _rec_payload(view, rebuild=False, keep_order=False, **extra):
 
 @api('recommend')
 def _api_recommend(body):
-    return _rec_payload(_view(body))
+    view = _view(body)
+    if _source(view) == sources.SS:   # 枠を切り替えた後の入れ直しが残っていれば先に（前の★の範囲のリストを出さない。ふだんは印を見るだけ）
+        try:
+            ss_realm_followup()
+        except Exception:   # 入れ直せなくても、リストは今のデータで出す
+            log.exception('scoresaber realm followup failed')
+    return _rec_payload(view)
 
 
 # ---- 組のセットを交互に選ぶ（組＝exclude_other_sets がオンのセットどうし。難しさ違いのセットを遊び比べる時） ----
@@ -1421,14 +1539,17 @@ def _api_recommend_rebuild(body):
     return _rec_payload(view, group=ids)
 
 
-def _rebuild_all():
+def _rebuild_all(only=None):
     """使っているセット（アーカイブを除く）全部のリストを、今のデータで作り直して保存する（2026-12-16 の利用者の要望）。組のセットが2つ以上ある
     取り先は組を交互に選び直し（_draft）、残りのセットは1つずつ作り直す（_lists の rebuild）＝「組を交互に選び直す」と個別の「作り直す」を
     全部した時と同じ結果。出力はしない（出力の記録も付けない）。1つの組・1つのセットが作れなくても残りは続ける。
-    返り値は {groups: {取り先: 交互に選んだ組の id（選ぶ順）}, single: [1つずつ作り直した id], failed: [{preset, name, source, error}]}。
+    課題曲リスト（アーカイブを除く・曲がある物）の今回のプレイリストも作り直す（practice）。
+    only（取り先）を渡すと、その取り先のセットだけ（課題曲リストも作り直さない。ScoreSaber の枠を切り替えた後＝ss_realm_followup）。
+    返り値は {groups: {取り先: 交互に選んだ組の id（選ぶ順）}, single: [1つずつ作り直した id], practice: [作り直した課題曲リストの番号],
+    failed: [{preset, name, source, error}]（課題曲リストは preset・source の代わりに practice＝番号）}。
     error は no-data（その取り先のデータがまだ無い）・no-ss-player（ScoreSaber のプレイヤーがいない）・no-preset（計算の間に消した・しまった）・
     internal（想定外の失敗。ログに残す）"""
-    sets = {p['id']: p for p in SETTINGS.presets(brief=True)}
+    sets = {p['id']: p for p in SETTINGS.presets(brief=True) if only in (None, p['source'])}
     groups, single, failed = {}, [], []
 
     def make(src, ids, fn):
@@ -1455,18 +1576,27 @@ def _rebuild_all():
     for i in rest:
         if make(sets[i]['source'], [i], lambda: _lists(SETTINGS.view(i), rebuild=True)[0]):
             single.append(i)
-    return {'groups': groups, 'single': single, 'failed': failed}
+    done = []
+    for x in _practice_jobs() if only is None else ():
+        try:
+            PRACTICE.rebuild(x['id'])
+            done.append(x['id'])
+        except Exception as e:
+            if not isinstance(e, practice.PracticeError):
+                log.exception('rebuild practice %s failed', x['id'])
+            failed.append({'practice': x['id'], 'name': x['name'], 'error': e.code if isinstance(e, practice.PracticeError) else 'internal'})
+    return {'groups': groups, 'single': single, 'practice': done, 'failed': failed}
 
 
 @api('recommend/rebuild-all')
 def _api_recommend_rebuild_all(body):
     """全部のセットを今のデータで作り直す（画面の「全部のセットを作り直す」）。作り直すセットと作り方はサーバーが決める（_rebuild_all）。
-    画面から受け取るのは開いているセット（preset）だけで、返り値はそのセットの recommend と同じ形＋結果（groups・single・failed）。
+    画面から受け取るのは開いているセット（preset）だけで、返り値はそのセットの recommend と同じ形＋結果（groups・single・practice・failed）。
     開いているセットが作れなかった時は hasData: false（理由は failed）"""
     view = _view(body)
     src = _source(view)
     out = _rebuild_all()
-    if any(x['preset'] == view.preset for x in out['failed']):
+    if any(x.get('preset') == view.preset for x in out['failed']):
         return {'hasData': False, 'preset': view.preset, 'source': src, **out}
     return {**_rec_payload(view), **out}
 
@@ -1526,13 +1656,17 @@ def _api_open_scoresaber(body):
 
 
 # 自分のリプレイ（画面の部品は web/js/replays.js。調べ方は core/fetch/my_replay.py）。画面から受け取るのは、曲のある取り先（source）・その取り先の
-# 譜面の ID（id）・見る取り先（to）だけ。スコアの ID と URL は画面に渡さない・画面から受け取らない（任意のページを開く口にしない）
-def _replay_call(fn, body):
+# 譜面の ID（id）・見る取り先（to）だけ（課題曲リストの曲は、source と id の代わりにリストの番号 list と曲の番号 song。手元に譜面が無い＝ランク外の曲でも
+# 聞けるように）。スコアの ID と URL は画面に渡さない・画面から受け取らない（任意のページを開く口にしない）
+def _replay_call(by_map, by_song, body):
     source, lid, to = body.get('source'), body.get('id'), body.get('to')
-    if source not in sources.SOURCES or to not in sources.SOURCES or not isinstance(lid, str):
+    if to not in sources.SOURCES:
+        raise ApiError('bad-request')
+    keys = _practice_call(PRACTICE.replay_keys, body['list'], body.get('song'), to) if body.get('list') is not None else None
+    if keys is None and (source not in sources.SOURCES or not isinstance(lid, str)):
         raise ApiError('bad-request')
     try:
-        return fn(source, lid, to)
+        return by_map(source, lid, to) if keys is None else by_song(keys, to)
     except ValueError:   # 知らない譜面・その取り先のプレイヤーを選んでいない
         raise ApiError('bad-request')
 
@@ -1542,14 +1676,14 @@ def _api_replay_find(body):
     """その曲の自分のリプレイを to（'bl' / 'ss'）のページで見られるか。state: ok／none（自己ベストが無い）／gone（リプレイが残っていない）／
     unknown（確かめられなかった）。sure が False なら通信の失敗で確かめていない（画面は、曲を開き直した時にもう一度聞く）。
     要る時は相手の API に1回聞くので、数秒かかることがある（画面は取り先ごとに別々に呼ぶ）"""
-    got = _replay_call(MY_REPLAYS.find, body)
+    got = _replay_call(MY_REPLAYS.find, MY_REPLAYS.find_any, body)
     return {'state': got.state, 'sure': got.sure}
 
 
 @api('open/replay')
 def _api_open_replay(body):
     """その曲の自分のリプレイのページ（to の公式のビューアー）をブラウザで開く。開ける物が無ければ no-replay・確かめられなければ replay-unknown"""
-    url, got = _replay_call(MY_REPLAYS.page, body)
+    url, got = _replay_call(MY_REPLAYS.page, MY_REPLAYS.page_any, body)
     if url is None:
         raise ApiError('replay-unknown' if got.state == 'unknown' else 'no-replay')
     return _open_page(url)
@@ -1674,12 +1808,17 @@ def _record(view, model, res, s, path, method):
     review.record_export(_store(view), model, res['items'], res['runnersUp'], s, path, int(time.time()), preset=view.preset, method=method)
 
 
-def _write(view):
-    model, res, s, content = prepare_export(view)
+def _write_file(view, content):
+    """Beat Saber のフォルダに書く。view は values() に beat_saber_dir と output_filename を持つ物"""
     try:
-        path, copy = bplist.write(view, DATA_DIR, content)
+        return bplist.write(view, DATA_DIR, content)
     except bplist.OutputError as e:
         raise ApiError(e.code, detail=e.detail)
+
+
+def _write(view):
+    model, res, s, content = prepare_export(view)
+    path, copy = _write_file(view, content)
     _record(view, model, res, s, path, 'write')
     return {'path': path, 'copy': copy, 'songs': len(content['songs']), 'items': len(res['items'])}
 
@@ -1699,14 +1838,22 @@ def _export_presets(body):
     return [p for p in SETTINGS.presets(brief=True) if src is None or p['source'] == src]
 
 
+def _export_jobs(body):
+    """全部いっぺんに出す物 [(結果に入れる印, 出す物)]: セット（_export_presets。id）の後に、課題曲リスト（_practice_jobs。番号）。
+    source で取り先を絞った時（ScoreSaber の準備の最後の画面）は課題曲リストを入れない"""
+    jobs = [({'preset': p['id'], 'name': p['name']}, p['id']) for p in _export_presets(body)]
+    if body.get('source') is None:
+        jobs += [({'practice': x['id'], 'name': x['name']}, x['id']) for x in _practice_jobs()]
+    return jobs
+
+
 @api('export/all')
 def _api_export_all(body):
-    """全部のセットを書き込む（source があればその取り先のセットだけ＝_export_presets）。1つ失敗しても残りは続ける"""
+    """全部のセットと課題曲リストを書き込む（source があればその取り先のセットだけ＝_export_jobs）。1つ失敗しても残りは続ける"""
     out = []
-    for p in _export_presets(body):
-        r = {'preset': p['id'], 'name': p['name']}
+    for r, what in _export_jobs(body):
         try:
-            r.update(ok=True, **_write(SETTINGS.view(p['id'])))
+            r.update(ok=True, **(_practice_write(what) if isinstance(what, int) else _write(SETTINGS.view(what))))
         except ApiError as e:
             r.update(ok=False, error=e.code)
         out.append(r)
@@ -1729,15 +1876,21 @@ def _oneclick_app():
     return app
 
 
-def _oneclick(view, app):
-    """1つのセットのリンクを開いて app に入れてもらう。返り値 (応答, 合言葉)"""
-    model, res, s, content = prepare_export(view)
-    fname = s['output_filename']
+def _hand_over(content, fname):
+    """プレイリストを棚に置いてリンクを開く（受けるアプリが起動して読みに来る）。返り値は棚の合言葉"""
     token = SHELF.put(bplist.dumps(content).encode('utf-8'), fname)
     try:
         oneclick.launch(oneclick.link(SERVER['port'], token, fname))
     except OSError as e:
         raise ApiError('launch-failed', detail=str(e))
+    return token
+
+
+def _oneclick(view, app):
+    """1つのセットのリンクを開いて app に入れてもらう。返り値 (応答, 合言葉)"""
+    model, res, s, content = prepare_export(view)
+    fname = s['output_filename']
+    token = _hand_over(content, fname)
     _record(view, model, res, s, '%s: %s' % (app, fname), 'oneclick')
     return {'app': app, 'songs': len(content['songs']), 'items': len(res['items'])}, token
 
@@ -1754,18 +1907,17 @@ ONECLICK_WAIT = 30   # まとめて渡す時に、アプリが前の分を読み
 
 @api('export/oneclick/all')
 def _api_export_oneclick_all(body):
-    """全部のセットをワンクリックで入れてもらう。BSManager はリンクごとに窓を開いて並べて入れるが、起動しきる前に次の
+    """全部のセットと課題曲リストをワンクリックで入れてもらう。BSManager はリンクごとに窓を開いて並べて入れるが、起動しきる前に次の
     リンクを渡すと取りこぼすおそれがあるので、アプリが前の分を読みに来てから次を渡す（来なければ、その後は待たない）。
-    source があればその取り先のセットだけ（_export_presets）。1つ失敗しても残りは続ける"""
-    presets = _export_presets(body)
+    source があればその取り先のセットだけ（_export_jobs）。1つ失敗しても残りは続ける"""
+    jobs = _export_jobs(body)
     app = _oneclick_app()
     out, last, wait = [], None, True
-    for p in presets:
-        r = {'preset': p['id'], 'name': p['name']}
+    for r, what in jobs:
         try:
             if last and wait:
                 wait = SHELF.wait_fetched(last, ONECLICK_WAIT)
-            res, last = _oneclick(SETTINGS.view(p['id']), app)
+            res, last = _practice_oneclick(what, app) if isinstance(what, int) else _oneclick(SETTINGS.view(what), app)
             r.update(ok=True, **res)
         except ApiError as e:
             r.update(ok=False, error=e.code)
@@ -1775,7 +1927,10 @@ def _api_export_oneclick_all(body):
 
 def export_for_file(preset):
     """ファイルに保存する中身 (文字列, ファイル名, 保存した後に呼ぶ関数(保存先))。app.py の「名前を付けて保存」から呼ぶ。
-    だめなら ApiError（code を画面へ返す）"""
+    preset はセットの id（文字。None なら開いているセット）か、課題曲リストの番号（数）。だめなら ApiError（code を画面へ返す）"""
+    if isinstance(preset, int):
+        row, rec, content = _practice_export(preset)
+        return bplist.dumps(content), row['filename'], lambda path: PRACTICE.record(row['id'], rec, 'file', path)
     view = _settings_call(SETTINGS.view, preset)
     model, res, s, content = prepare_export(view)
     return bplist.dumps(content), s['output_filename'], lambda path: _record(view, model, res, s, path, 'file')
@@ -1788,6 +1943,310 @@ def _api_export_file(body):
     text, fname, done = export_for_file(_preset_arg(body))
     done('(browser download) ' + fname)
     return {'text': text, 'filename': fname}
+
+
+# ---- 課題曲リスト（core/practice.py。画面は web/js/screens/practice.js・web/js/practicelists.js。docs/開発メモ/課題曲リスト.md） ----
+# 画面から受け取るのは、リストと曲の番号・曲の鍵（取り先と譜面の ID）・セットの id・名前と曲数と選び方・曲を集める所の番号と条件と言葉だけ（場所・URL・
+# ファイル名は受け取らない）。
+# 今までのセットの保存したリスト・出力の記録・振り返りには触らない（ほかのセットから入れる時に、保存したリストを読むだけ）
+def _practice_est():
+    """課題曲リストの「伸びそうな順」と推定の表示に使う推定 (取り先, 推定の並び): 使っている BeatLeader のセットの先頭の設定で計算した物
+    （無ければ ScoreSaber のセットの先頭）。データが無ければ並びは空。セットの条件（★の範囲など）は効かない（組み立ての条件なので）"""
+    ps = SETTINGS.presets(brief=True)
+    p = next((p for p in ps if p['source'] == sources.BL), ps[0])
+    view = SETTINGS.view(p['id'])
+    return p['source'], _engine(view).get(view)[1]
+
+
+def _practice_tabs():
+    """タブの並びに出す物（status と、リストを変える操作の応答）: 使っている課題曲リストと、アーカイブした数"""
+    return {'practice': [{k: x[k] for k in ('id', 'name', 'songs')} for x in PRACTICE.lists()], 'practiceArchived': len(PRACTICE.lists(True))}
+
+
+def _practice_jobs():
+    """全部いっぺんの操作（作り直す・書き込む・ワンクリック）に入れる課題曲リスト: 使っている（アーカイブを除く）・曲がある物"""
+    return [x for x in PRACTICE.lists() if x['songs']]
+
+
+def _practice_call(fn, *a, **kw):
+    try:
+        return fn(*a, **kw)
+    except (practice.PracticeError, SettingsError) as e:
+        raise ApiError(e.code, key=e.key)
+
+
+def _practice_refs(songs):
+    """画面から来た曲の鍵 [{source, id}] → [(取り先, 譜面の ID)]。中身は Practice._lookup が手元の DB で確かめる"""
+    if not isinstance(songs, list) or not 0 < len(songs) <= practice.MAX_SONGS or not all(isinstance(x, dict) for x in songs):
+        raise ApiError('bad-request')
+    return [(x.get('source'), x.get('id')) for x in songs]
+
+
+def _practice_dest(body):
+    """曲の送り先: to（今あるリストの番号）か、name（新しく作るリストの名前）。返り値 (番号, 新しく作ったか)"""
+    if body.get('name') is not None:
+        return _practice_call(PRACTICE.create, body['name']), True
+    return body.get('to'), False
+
+
+def _practice_put(body, put):
+    """曲を送り先に入れる（put(送り先の番号) → {added, already}）。入れられなければ、そのために作ったリストは残さない"""
+    to, made = _practice_dest(body)
+    try:
+        out = _practice_call(put, to)
+    except ApiError:
+        if made:
+            PRACTICE.delete(to)
+        raise
+    return {**out, 'to': to, 'name': _practice_call(PRACTICE.get, to)['name']}
+
+
+@api('practice/get')
+def _api_practice_get(body):
+    """課題曲リストの画面に出す物（Practice.state）"""
+    return _practice_call(PRACTICE.state, body.get('id'))
+
+
+@api('practice/create')
+def _api_practice_create(body):
+    lid = _practice_call(PRACTICE.create, body.get('name'))
+    return {'id': lid, **_practice_tabs()}
+
+
+@api('practice/save')
+def _api_practice_save(body):
+    """名前・ゲームの中の名前・曲数・選び方・難易度（practice.DIFFS）を変える（changes に変える物だけ）"""
+    _practice_call(PRACTICE.save, body.get('id'), body.get('changes'))
+    return {**_practice_call(PRACTICE.state, body['id']), **_practice_tabs()}
+
+
+@api('practice/reorder')
+def _api_practice_reorder(body):
+    """タブの並びを変える（ids は今ある課題曲リストの番号をちょうど1回ずつ）"""
+    _practice_call(PRACTICE.reorder, body.get('ids'))
+    return _practice_tabs()
+
+
+@api('practice/archived')
+def _api_practice_archived(body):
+    return {'archived': PRACTICE.lists(True)}
+
+
+@api('practice/archive')
+def _api_practice_archive(body):
+    _practice_call(PRACTICE.archive, body.get('id'))
+    return _practice_tabs()
+
+
+@api('practice/restore')
+def _api_practice_restore(body):
+    _practice_call(PRACTICE.restore, body.get('id'))
+    return {**_practice_tabs(), 'archived': PRACTICE.lists(True)}
+
+
+@api('practice/delete')
+def _api_practice_delete(body):
+    """リストと集めた曲を消す（アーカイブしたリストも）。ゲームに書き込んだファイルには触らない"""
+    _practice_call(PRACTICE.delete, body.get('id'))
+    return {**_practice_tabs(), 'archived': PRACTICE.lists(True)}
+
+
+@api('practice/where')
+def _api_practice_where(body):
+    """「課題曲に入れる」「移す・写す」の小さな画面に出す物（曲の名前と、送り先の課題曲リスト。has はもう入っているか）。
+    曲は {source, id}（譜面の鍵）か、{list, song}（課題曲リストの中の曲）"""
+    if body.get('list') is not None:
+        return _practice_call(PRACTICE.song_where, body['list'], body.get('song'))
+    return _practice_call(PRACTICE.where, *_practice_refs([body])[0])
+
+
+@api('practice/songs/add')
+def _api_practice_add(body):
+    """曲（songs: [{source, id}]）を課題曲リストに入れる。送り先は to（番号）か name（新しいリストを作って入れる）。
+    preset はほかのセットから入れた時のそのセットの id・find は探して入れたか（どこから入れたかの記録だけに使う）"""
+    refs, pid = _practice_refs(body.get('songs')), _preset_arg(body)
+    origin = 'set:' + _settings_call(SETTINGS.view, pid).preset if pid is not None else 'find' if body.get('find') is True else 'song'
+    return {**_practice_put(body, lambda to: PRACTICE.add(to, refs, origin)), **_practice_tabs()}
+
+
+@api('practice/songs/send')
+def _api_practice_send(body):
+    """課題曲リスト id の曲 song を、ほかの課題曲リスト（to か name）へ移す（move: true）・写す"""
+    if not isinstance(body.get('move'), bool):
+        raise ApiError('bad-request')
+    out = _practice_put(body, lambda to: PRACTICE.send(body.get('id'), body.get('song'), to, body['move']))
+    return {**_practice_call(PRACTICE.state, body['id']), 'sent': out, **_practice_tabs()}
+
+
+@api('practice/songs/action')
+def _api_practice_action(body):
+    """課題曲リスト id の曲 song への操作: remove（集めた曲から外す）・undo（外した曲を元に戻す）・always / unalways（毎回必ず入れるの印）・
+    skip（今回は外す）・unskip（今回は外した曲を全部戻す。song は要らない）"""
+    lid, song = body.get('id'), body.get('song')
+    acts = {'remove': lambda: PRACTICE.remove(lid, song), 'undo': lambda: PRACTICE.undo(lid, song), 'always': lambda: PRACTICE.always(lid, song, True),
+            'unalways': lambda: PRACTICE.always(lid, song, False), 'skip': lambda: PRACTICE.skip(lid, song), 'unskip': lambda: PRACTICE.unskip(lid)}
+    act = body.get('action')
+    if not isinstance(act, str) or act not in acts:
+        raise ApiError('bad-request')
+    _practice_call(acts[act])
+    return {**_practice_call(PRACTICE.state, lid), **_practice_tabs()}
+
+
+@api('practice/rebuild')
+def _api_practice_rebuild(body):
+    """今回のプレイリストを今のデータで作り直す"""
+    _practice_call(PRACTICE.rebuild, body.get('id'))
+    return _practice_call(PRACTICE.state, body['id'])
+
+
+@api('practice/order')
+def _api_practice_order(body):
+    """今回のプレイリストの並び（書き出す順）を変える。ids は曲の番号、default: true なら基本の並びに戻す"""
+    if body.get('default') is not True and body.get('ids') is None:
+        raise ApiError('bad-request')
+    _practice_call(PRACTICE.order, body.get('id'), None if body.get('default') is True else body['ids'])
+    return _practice_call(PRACTICE.state, body['id'])
+
+
+@api('practice/set-songs')
+def _api_practice_set_songs(body):
+    """ほかのセットから入れる小さな画面に出す物: セット preset の保存したリストの曲（has はもう入っているか）。リストをまだ作っていなければ
+    songs は null（ここでは作らない＝今までのセットには何も書かない）。難易度を決めない課題曲リストでは、同じ曲は1つにし、難易度は空・★は曲の幅"""
+    view = _view(body)
+    have, whole = _practice_call(PRACTICE.keys, body.get('id')), _practice_call(PRACTICE.get, body.get('id'))['diffs'] == 'song'
+    row = _store(view).q1('SELECT payload FROM rec_lists WHERE preset=?', (view.preset,))
+    lst = _saved_list(row['payload']) if row else None
+    if whole and lst is not None:
+        songs = {}
+        for c in lst['items']:
+            songs.setdefault((c.get('hash') or '').lower(), c)
+        stars = PRACTICE.stars(songs)
+        return {'preset': view.preset, 'source': _source(view), 'songs': [
+            {'id': c['leaderboard_id'], 'hash': c.get('hash'), 'song': c.get('song'), 'mapper': c.get('mapper'), 'difficulty': '', 'mode': '',
+             **{k: stars[h][k] for k in ('stars', 'starsMin', 'source')}, 'has': (h, '', '') in have} for h, c in songs.items()]}
+    return {'preset': view.preset, 'source': _source(view), 'songs': None if lst is None else [
+        {'id': c['leaderboard_id'], 'hash': c.get('hash'), 'song': c.get('song'), 'mapper': c.get('mapper'), 'difficulty': c.get('difficulty'),
+         'mode': c.get('mode'), 'stars': c.get('stars'), 'has': sources.song_key(c.get('hash'), c.get('mode'), c.get('difficulty')) in have}
+        for c in lst['items']]}
+
+
+# 曲を集める（core/practice_collect.py。画面は web/js/practicecollect.js）。ゲームのプレイリストは一覧の番号で選び、取り込みの番号で続ける
+@api('practice/import/list')
+def _api_practice_import_list(body):
+    """設定の Beat Saber のフォルダの Playlists の中のプレイリストの一覧（あれば、ゲームの中でお気に入りにした曲が一番上）。フォルダが未設定なら no-beat-saber-dir、無くなっていれば beat-saber-dir-missing"""
+    return _practice_call(COLLECT.playlists)
+
+
+@api('practice/import/open')
+def _api_practice_import_open(body):
+    """一覧の playlist 番を、課題曲リスト id への取り込みとして開く。手元に無い曲があれば BeatSaver に聞き始める（進み具合は progress）"""
+    return _practice_call(COLLECT.open, body.get('id'), body.get('playlist'))
+
+
+@api('practice/import/progress')
+def _api_practice_import_progress(body):
+    return _practice_call(COLLECT.progress, body.get('import'))
+
+
+@api('practice/import/cancel')
+def _api_practice_import_cancel(body):
+    return _practice_call(COLLECT.cancel, body.get('import'))
+
+
+@api('practice/import/retry')
+def _api_practice_import_retry(body):
+    return _practice_call(COLLECT.retry, body.get('import'))
+
+
+@api('practice/import/preview')
+def _api_practice_import_preview(body):
+    """条件 cond（省いた項目は初めの値）で絞った結果"""
+    return _practice_call(COLLECT.preview, body.get('import'), body.get('cond'))
+
+
+@api('practice/import/put')
+def _api_practice_import_put(body):
+    """絞った結果を入れる。off は入れない曲の番号（preview の並びの何番目か）"""
+    return {**_practice_call(COLLECT.put, body.get('import'), body.get('cond'), body.get('off', [])), **_practice_tabs()}
+
+
+@api('practice/find')
+def _api_practice_find(body):
+    """手元のランク譜面から、言葉 q と条件 cond で探す（通信しない）。入れるのは practice/songs/add"""
+    return _practice_call(COLLECT.find, body.get('id'), body.get('q'), body.get('cond'))
+
+
+# 出力の3通り。中身は bplist.build、名前の印は sources.game_title（[MY]）。記録は practice_exports（今までのセットの振り返りには混ぜない）
+PRACTICE_DESC = {'ja': '%s %s作成 / 課題曲 %d曲 / %s', 'en': '%s Made %s / Practice list, %d songs / %s'}
+PRACTICE_PICKS = {'ja': {'stale': 'しばらく遊んでいない順', 'gain': '伸びそうな順', 'mix': '半分ずつ'},
+                  'en': {'stale': 'Longest since played', 'gain': 'Most to gain', 'mix': 'Half and half'}}
+
+
+def _practice_export(lid):
+    """課題曲リスト → (リスト, 記録の中身, .bplist の中身)。曲が無ければ ApiError"""
+    row, items, rec = _practice_call(PRACTICE.export, lid)
+    lang = name_lang()
+    desc = PRACTICE_DESC[lang] % (sources.MARKS[sources.MY], time.strftime('%Y-%m-%d'), len(items), PRACTICE_PICKS[lang][row['pick']])
+    img, typ, _ = cover_of(row['id'])
+    return row, rec, bplist.build(items, PRACTICE.game_title(row), desc, img, image_type=typ, sync_id=row['filename'])
+
+
+def _practice_write(lid):
+    row, rec, content = _practice_export(lid)
+    out = types.SimpleNamespace(values=lambda: {'beat_saber_dir': SETTINGS.get('beat_saber_dir'), 'output_filename': row['filename']})
+    path, copy = _write_file(out, content)
+    PRACTICE.record(row['id'], rec, 'write', path)
+    return {'path': path, 'copy': copy, 'songs': len(content['songs']), 'items': len(rec['items'])}
+
+
+def _practice_oneclick(lid, app):
+    """返り値 (応答, 合言葉)"""
+    row, rec, content = _practice_export(lid)
+    token = _hand_over(content, row['filename'])
+    PRACTICE.record(row['id'], rec, 'oneclick', '%s: %s' % (app, row['filename']))
+    return {'app': app, 'songs': len(content['songs']), 'items': len(rec['items'])}, token
+
+
+@api('practice/export')
+def _api_practice_export(body):
+    return _practice_write(body.get('id'))
+
+
+@api('practice/export/oneclick')
+def _api_practice_export_oneclick(body):
+    return _practice_oneclick(body.get('id'), _oneclick_app())[0]
+
+
+@api('practice/export/file')
+def _api_practice_export_file(body):
+    """ファイルに保存（ブラウザで開いている時。exe 版は app.py の「名前を付けて保存」＝export_for_file に番号を渡す）"""
+    lid = _practice_call(PRACTICE.get, body.get('id'))['id']
+    text, fname, done = export_for_file(lid)
+    done('(browser download) ' + fname)
+    return {'text': text, 'filename': fname}
+
+
+# ---- 手元の曲の音（core/local_songs.py。画面は web/js/player.js） ----
+# 画面から受け取るのは曲の hash だけ。場所・ファイル名は返さない
+LOCAL_WAIT = 1   # 秒。手元の曲を調べ終わるのを待つ最長（ふだんは一瞬。初めてで時間がかかる時は running を返し、画面がまた聞く）
+
+
+@api('songs/local')
+def _api_songs_local(body):
+    """手元にある曲の hash の一覧（▶ を出す曲）。gen は画面が持っている一覧の番号で、変わっていなければ hashes を返さない"""
+    return LOCAL_SONGS.state(body.get('gen'), LOCAL_WAIT)
+
+
+@api('song/play')
+def _api_song_play(body):
+    """曲を鳴らす時: 音の URL（使い捨ての番号）・鳴らし始める位置（ゲームの試聴の始まり。秒）・曲名・今の音の大きさ"""
+    if not local_songs.is_hash(body.get('hash')):
+        raise ApiError('bad-request')
+    try:
+        audio = LOCAL_SONGS.audio(body['hash'])
+    except local_songs.SongError as e:
+        raise ApiError(e.code)
+    return {'url': '/song/' + SONG_TICKETS.put(audio), 'start': audio.start, 'name': audio.name, 'volume': SETTINGS.get('play_volume')}
 
 
 # ---- 出力先（Beat Saber のフォルダ） ----
@@ -2126,6 +2585,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._oneclick(parts[1], parts[2])
         if len(parts) == 2 and parts[0] == 'cover':
             return self._song_cover(parts[1])
+        if len(parts) == 2 and parts[0] == 'song':
+            return self._song_audio(parts[1])
         if not self._access_ok():
             return self._deny()
         if self.path.split('?', 1)[0] in ('', '/'):
@@ -2152,13 +2613,47 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _same_site(self):
+        """合言葉のヘッダーを付けられない読み込み（<img>・<audio>）の確かめ: Host がローカルで、ほかのサイトのページからでない"""
+        return (_hostname(self.headers.get('Host')) in ALLOWED_HOSTS
+                and (self.headers.get('Sec-Fetch-Site') or 'same-origin') in ('same-origin', 'none'))
+
+    def _song_audio(self, token):
+        """手元の曲の音（core/local_songs.py）。<audio> は合言葉のヘッダーを付けられないので、合言葉の要る song/play が渡した推測できない番号で守る。
+        Range に応える（つまみで飛ぶ時・後ろの長さの情報を読む時にブラウザが使う）。少しずつ読んで送るので、止めている間は送るのも待つ（ブラウザが
+        読まない間。timeout 秒で切れ、続きはブラウザがまた Range で聞く）。曲を替えた・つまみを動かした時にブラウザが途中で切るのはふつうの事なので、
+        記録には残さずに接続を閉じる（途中で読めなくなった時も同じ。長さを約束した後なので、閉じるしかない）"""
+        if not self._same_site():
+            return self._deny()
+        audio = SONG_TICKETS.get(token)
+        if audio is None or not audio.alive():
+            return self.send_error(404, 'File not found')
+        rng = local_songs.parse_range(self.headers.get('Range'), audio.size)
+        start, end = rng or (0, audio.size - 1)
+        self.send_response(416 if rng is False else 206 if rng else 200)
+        self.send_header('Content-Type', audio.type)
+        self.send_header('Accept-Ranges', 'bytes')
+        if rng is False:
+            self.send_header('Content-Range', 'bytes */%d' % audio.size)
+        elif rng:
+            self.send_header('Content-Range', 'bytes %d-%d/%d' % (start, end, audio.size))
+        self.send_header('Content-Length', '0' if rng is False else str(end + 1 - start))
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.end_headers()
+        if rng is False:
+            return
+        try:
+            for data in audio.chunks(start, end):
+                self.wfile.write(data)
+        except OSError:   # 相手が切った（ConnectionResetError など）・時間切れ（TimeoutError）・ファイルが読めなくなった
+            self.close_connection = True
+
     def _song_cover(self, name):
         """曲のカバー画像（core/fetch/cover.py）。<img> は合言葉のヘッダーを付けられないので合言葉なしで返す（中身は BeatSaver の
         公開の画像か代わりの絵だけ。取り先は CDN だけで、画面からはハッシュしか受け取らない）。Host の確かめはほかと同じ。
         ほかのサイトのページからの読み込み（Sec-Fetch-Site が same-origin・none 以外）は断る（アプリに CDN へ取りに行かせない）。
         ハッシュごとに中身は変わらないので、ブラウザに長く覚えさせる。代わりの絵は覚えさせない（後で取れたら出るように）"""
-        if (_hostname(self.headers.get('Host')) not in ALLOWED_HOSTS
-                or (self.headers.get('Sec-Fetch-Site') or 'same-origin') not in ('same-origin', 'none')):
+        if not self._same_site():
             return self._deny()
         h = song_cover.parse_name(name)
         if not h:
@@ -2282,8 +2777,10 @@ def _no_cover():
 
 def on_closing():
     """ウィンドウを閉じる時に app.py が呼ぶ（UI スレッド。待たずにすぐ返すこと）。取得の途中なら止めるよう頼むだけ
-    （取得済みの分は1人分・1段階ごとに保存済み）"""
+    （取得済みの分は1人分・1段階ごとに保存済み）。課題曲リストへの取り込みで BeatSaver に聞いている途中も同じ"""
     REFRESHER.cancel()
+    COLLECT.stop()
+    LOCAL_SONGS.stop()
 
 
 def make_server(port=8139, bind='127.0.0.1'):

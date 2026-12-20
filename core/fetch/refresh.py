@@ -1,6 +1,7 @@
 # 起動ごとの取得（docs/spec.md の「データ取得」「差分更新」）。別のスレッドで動かし、進捗を progress() で返す。
 # 流れ: 自分 → 国内ランキング（自分の上下と目標順位のページ）→ アテンプト → 自分の履歴 → ランク譜面（1日1回）→ 自分のスコア
 #       → 比較対象のスコア（上下の範囲の中からスコアの多い順に pool_max 人。最終ランクスコア時刻が前回から変わった人だけ。ランクのスコアが min_scores より少ない人は取らない）
+#       → 課題曲リストのランク外の曲の記録（1譜面1回。使っている課題曲リストの、今回のプレイリストか最後の出力にある曲だけ。無ければ何も聞かない＝_fetch_practice）
 #  ランク譜面の一覧は全曲データ（song_details.py）で変化を確かめ、変わった時だけ取る（_update_maps）
 #  - 全曲データ（jsDelivr。約10MB で、日によって 2〜20秒以上かかる）は BeatLeader とは別のサーバーなので、自分のプロフィールの後に
 #    別のスレッドで取り始め、BeatLeader の取得（国内ランキング・アテンプト・履歴。多くは要求の間隔を空けて待つ時間）と重ねる（_SongDetailsPrefetch）。
@@ -117,13 +118,17 @@ def pool_pages(rank, above, below, target=None, page_size=bl.PLAYERS_PAGE):
 
 
 class Refresher:
-    def __init__(self, store, settings, client_factory, on_finish=None, ss_store=None, ss_client_factory=None):
+    def __init__(self, store, settings, client_factory, on_finish=None, ss_store=None, ss_client_factory=None, practice=None, before_finish=None):
         """on_finish: 取得が終わった後（中止・失敗の時も。取得済みの分でデータは変わりうる）に、終わったと知らせてから同じスレッドで呼ぶ
         関数（serve.py が推定を先に作っておく。warm_engine）。
-        ss_store・ss_client_factory: ScoreSaber の DB（か、DB を返す関数）と通信の口（ss_refresh.py。どちらかが無ければ ScoreSaber は取らない）"""
+        before_finish: 両方の取得が止まった後、終わったと知らせる前に呼ぶ関数（引数はこの Refresher）。画面は終わったと知ると描き直すので、その前に
+        済ませる事（serve.py の _after_ss_switch＝ScoreSaber の枠を切り替えた後の、★の範囲とリストの入れ直し）
+        ss_store・ss_client_factory: ScoreSaber の DB（か、DB を返す関数）と通信の口（ss_refresh.py。どちらかが無ければ ScoreSaber は取らない）
+        practice: 課題曲リスト（core/practice.py の Practice）を返す関数（無ければ、ランク外の曲の記録は取らない）"""
         self.store, self.settings, self.client_factory = store, settings, client_factory
         self.ss_store, self.ss_client_factory = ss_store, ss_client_factory
-        self.on_finish = on_finish
+        self.on_finish, self.before_finish = on_finish, before_finish
+        self.practice = practice
         self._lock = threading.Lock()       # 取得を始める所（2重に始めない）
         self._st_lock = threading.RLock()   # 進み具合・警告・知らせ（BeatLeader と ScoreSaber の2つのスレッドが書き、画面が読む）
         self._client = None
@@ -139,7 +144,8 @@ class Refresher:
     @staticmethod
     def _blank():
         # notices: 失敗ではない知らせ（reweight＝BeatLeader 側で PP・★が変わったので全部取り直した、
-        #          pp-formula＝アプリの PP の式が BeatLeader と合わない＝推定の PP がずれている。アプリの更新が要る）
+        #          pp-formula＝アプリの PP の式が BeatLeader と合わない＝推定の PP がずれている。アプリの更新が要る、
+        #          ss-ppv3＝ScoreSaber の枠が PPv3 に切り替わり、★の範囲とリストも作り直した＝serve.py の _after_ss_switch）
         # phase・done・total は BeatLeader の分。blRunning は BeatLeader の分がまだ動いているか（終わって ScoreSaber だけの間は False）。
         # ScoreSaber の分は progress() の ss（{phase, done, total, skipped}。動いていなければ None＝_ss_state）
         return {'running': False, 'blRunning': False, 'phase': '', 'done': 0, 'total': 0, 'error': None, 'warnings': [], 'notices': [],
@@ -241,6 +247,13 @@ class Refresher:
             if self._pre is not None:
                 self._pre.stop()
             self._pre = self._details = None
+            if self.before_finish is not None:
+                try:
+                    self.before_finish(self)
+                except Exception:
+                    log.exception('before refresh finished failed')
+                with self._st_lock:
+                    self._ss_state = None
             self._set(running=False, finishedAt=now())
         if self.on_finish is not None:   # 画面には終わったと見せてから（ホームの描き直しを待たせない）
             try:
@@ -350,6 +363,38 @@ class Refresher:
         self._fetch_pool(pid, country, me['country_rank'], s['pool_above'], s['pool_below'], run_at)
         st.set_meta('last_run_at', run_at)          # 最後まで取得できた回（起動時の自動の取得はここからの時間で決める）
         st.set_meta('last_run_player', pid)
+
+        # 8. 課題曲リストのランク外の曲の記録（いつもの取得はもう終わっているので、ここでやめても・失敗しても、取得できた回のまま）
+        self._fetch_practice(pid)
+
+    def _fetch_practice(self, pid):
+        """課題曲リストのランク外の曲（Practice.to_ask）の自分の記録を、いつもの取得と同じ通信の口（同じ間隔・上限）で1譜面ずつ聞いて残す（難易度を決めないリストの曲は、分かっている難易度の数だけ）。
+        聞く曲が無ければ1回も聞かない。失敗は警告にして取得は失敗にしない。つながらない・断られたなど、その曲だけの失敗でなければ残りは聞かない
+        （やり直しの待ちを曲の数だけ重ねない。次の取得で聞く）"""
+        if self.practice is None:
+            return
+        try:
+            p = self.practice()
+            keys = p.to_ask()
+            if not keys:
+                return
+            self._phase('practice', len(keys))
+            self._set(skipped=0)
+            for i, key in enumerate(keys):
+                try:
+                    p.save_record(pid, key, bl.my_record(self._client, pid, *key), now())
+                except Cancelled:
+                    raise
+                except NetError as e:
+                    self._warn('practice', '%s %s' % (key[0], e.code))
+                    if e.code not in ('bad-json', 'http-400'):   # その曲だけの失敗でなければ、残りも同じ
+                        return
+                self._set(done=i + 1)
+        except Cancelled:
+            raise
+        except Exception as e:   # 課題曲リストの側の想定外の失敗も、取得は失敗にしない
+            log.exception('practice records failed')
+            self._warn('practice', 'internal %s: %s' % (type(e).__name__, e))
 
     # ---- ScoreSaber（別のスレッドで BeatLeader と並べて取る） ----
     def _start_ss(self):

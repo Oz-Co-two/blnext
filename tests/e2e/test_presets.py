@@ -238,7 +238,7 @@ def test_cover_upload(ui, tmp_path):
     # ファイルを読み込むのは画像を選ぶ小さな画面（web/js/cover.js。tests/e2e/test_cover_ui.py）
     ui.open('settings')
     ui.click_sel('.coverCtl .coverPick')
-    ui.until("document.querySelectorAll('.coverDlg .coverTile').length===6", what='画像を選ぶ小さな画面')
+    ui.until("document.querySelectorAll('.coverDlg .coverTile').length===12", what='画像を選ぶ小さな画面')
     obj = ui.call('Runtime.evaluate', expression="document.querySelector('.coverDlg input[type=file]')")['result']['objectId']
     ui.call('DOM.setFileInputFiles', files=[str(f)], objectId=obj)
     ui.until("document.querySelector('.coverDlg .coverTile.on').dataset.cover==='custom'", what='読み込んだ画像に印')
@@ -255,7 +255,7 @@ def test_cover_upload(ui, tmp_path):
     bad.write_bytes(b'not an image')
     ui.open('settings')
     ui.click_sel('.coverCtl .coverPick')
-    ui.until("document.querySelectorAll('.coverDlg .coverTile').length===7", what='画像を選ぶ小さな画面（読み込んだ画像のタイルも）')
+    ui.until("document.querySelectorAll('.coverDlg .coverTile').length===13", what='画像を選ぶ小さな画面（読み込んだ画像のタイルも）')
     obj = ui.call('Runtime.evaluate', expression="document.querySelector('.coverDlg input[type=file]')")['result']['objectId']
     ui.call('DOM.setFileInputFiles', files=[str(bad)], objectId=obj)
     ui.until("document.querySelector('.coverDlg .coverMsg').innerText.includes('画像を読めませんでした')", what='読めない画像の知らせ')

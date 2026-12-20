@@ -19,7 +19,7 @@ import vislib         # noqa: E402
 
 FIXED_NOW = 1760000000   # 計算に使う「いまの時刻」（2025-10-09）
 RESET_KEYS = ['playlist_size', 'played_ratio', 'neighbor_display', 'lang', 'modes', 'active_preset', 'ui_scale', 'stats_notice', 'ss_player_id', 'source',
-              'home_source', 'ss_target_country_rank', 'home_improved_width']
+              'home_source', 'ss_target_country_rank', 'home_improved_width', 'play_volume']
 SHARD = os.environ.get('BLN_SHARD')    # 分けて流す時の「i/n」（tools/run_tests.py）
 SHARD_NO = SHARD.split('/')[0] if SHARD else None
 
@@ -71,6 +71,7 @@ def app():
 def reset(a):
     """撮る前に、作り物のデータを作った直後の状態に戻す"""
     from core.settings import _presets_of
+    from practicedata import drop_diffs
     s, st = a.serve.SETTINGS, a.serve.STORE
     for p in s.presets(brief=True, archived=True):   # アーカイブしたセット（p1 なら戻す）
         if p['id'] == 'p1':
@@ -88,6 +89,10 @@ def reset(a):
     st.set_meta('ss_setup_pending', None)
     s.rename_preset('p1', 'スタンダード')
     s.set_cover('p1', None, 'png')
+    drop_diffs(a.serve)   # 難易度を決めない課題曲リストのために足した譜面（practicedata.py の more_diffs）
+    for n in (os.listdir(s.cover_dir) if os.path.isdir(s.cover_dir) else []):   # 課題曲リストの画像（リストは下で表ごと空にする）
+        if n.startswith('my-'):
+            os.remove(os.path.join(s.cover_dir, n))
     d = a.serve.LANGS.user_dir   # 置いた言語パック・書き出したひな形（screens.py の lang_pack）
     for n in (os.listdir(d) if os.path.isdir(d) else []):
         os.remove(os.path.join(d, n))
@@ -100,11 +105,17 @@ def reset(a):
         st.conn.execute('DELETE FROM exports WHERE rowid>?', (a.base_rows['export'],))
         for t in ('recommendation_items', 'reviews', 'recommendation_runs'):
             st.conn.execute('DELETE FROM %s WHERE run_id>?' % t, (a.base_rows['run'],))
+        for t in ('practice_lists', 'practice_songs', 'practice_current', 'practice_exports', 'practice_scores', 'beatsaver_maps'):   # 課題曲リスト（作り物のデータには無い）
+            st.conn.execute('DELETE FROM %s' % t)
     sst = a.serve._ss_if_any()   # ScoreSaber の DB のセットごとの物（作った時は何も無い）
     if sst is not None:
         with sst.tx():
             for t in ('user_marks', 'rec_lists', 'exports', 'recommendation_items', 'reviews', 'recommendation_runs'):
                 sst.conn.execute('DELETE FROM %s' % t)
+    for path in getattr(a, 'cleanup', []):   # 撮る準備で置いたゲームのプレイリスト（practicedata.py の practice_files）
+        if os.path.exists(path):
+            os.remove(path)
+    a.cleanup = []
     a.serve.SESSION.clear()
     a.serve._api_recommend_rebuild({'preset': 'p1'})   # 今のデータのリストを保存（無いと前回の出力の曲で作る＝serve._seed_list）
 

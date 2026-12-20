@@ -42,7 +42,7 @@ export async function render(main, ctx){
       h('h2', {}, refresh.running() ? t('home.loading', 'データを取得しています…')
         : ss ? t('home.noDataSs', 'ScoreSaber のデータがまだありません') : t('home.noData', 'まだデータがありません')),
       h('p', {class: 'mute'}, refresh.running()
-        ? (ss ? t('home.loadingHintSs', 'BeatLeader と一緒に ScoreSaber からも取得します。初回は比較対象のスコアも取るので、2分ほどかかります。')
+        ? (ss ? t('home.loadingHintSs', 'BeatLeader と一緒に ScoreSaber からも取得します。初回は比較対象のスコアも取るので、3〜5分ほどかかります。')
           : t('home.loadingHint', '初回は比較対象（最大50人）のスコアを取得するので、1分ほどかかります。'))
         : ss ? t('home.noDataHintSs', '「更新」を押すと、BeatLeader と一緒に ScoreSaber からも取得します。上の切り替えで BeatLeader の表示に戻せます。')
           : t('home.noDataHint', '「更新」を押すと BeatLeader から取得します。')),
@@ -391,24 +391,56 @@ const brand = () => h('span', {class: 'brandMark'}, h('img', {src: '/icons/app.s
 // _improved_since が決めた順のまま出す
 function changes(d){
   const none = !d.prevAt ? t('home.chgFirst', '次の更新から表示します') : t('home.chgNone', 'ありません');
-  const col = (key, title, count, items, render, extra = [], mark = null) => h('div', {class: 'chgCol', dataset: {key}},
+  const col = (key, title, count, items, render, extra = [], mark = null, note = null) => h('div', {class: 'chgCol', dataset: {key}},
     h('h3', {}, title, items.length ? [' ', h('span', {class: 'chgCount'}, count), ...extra] : null, mark),
-    h('div', {class: 'chgBox'}, items.length ? h('ul', {class: 'chg'}, items.map(render)) : h('p', {class: 'mute small'}, none)));
+    h('div', {class: 'chgBox'}, items.length ? [note, h('ul', {class: 'chg'}, items.map(render))] : note || h('p', {class: 'mute small'}, none)));
   const totalGain = h('span', {class: 'chgGain', title: t('home.chgGainAllTip',
     '伸ばした曲（初めてクリアした曲も）を全部入れた時の総PP（重み付きの合計）の増え')},
     t('home.chgGainAll', '総PP'), ' ', delta(d.improvedGain, 2, true));
   const person = x => h('li', {}, h('span', {class: 'name'}, x.name), h('span', {class: 'num mute'}, '#' + fmt(x.countryRank)));
-  const people = (key, title, items) => col(key, title, tf('home.chgCount', '{n}人', {n: items.length}), items, person);
+  const people = (key, title, items, note) => col(key, title, tf('home.chgCount', '{n}人', {n: items.length}), items, person, [], null, note);
   const grid = h('div', {class: 'chgGrid'},
     col('improved', t('home.improved', '自分が伸ばした曲'), [tf('home.chgSongs', '{n}曲', {n: d.improved.length}), improvedSplit(d.improved)],
       d.improved, improvedSong, [' ', totalGain], brand()),
     people('passed', t('home.passed', '抜いた人'), d.passed),
-    people('passedBy', t('home.passedBy', '抜かれた人'), d.passedBy));
+    people('passedBy', t('home.passedBy', '抜かれた人'), d.passedBy, rankWhy(d.rankWhy, !d.passedBy.length)));
   chgWidth(grid, d.improvedWidth);
   return h('section', {class: 'card'},
     h('div', {class: 'cardHead'}, h('h2', {}, t('home.changes', '前回からの変化')),
       d.prevAt ? h('span', {class: 'mute small when'}, tf('home.since', '{t} から', {t: when(d.prevAt)})) : null),
     grid);
+}
+
+// 国内順位が下がった理由（core/views.py の _rank_why。2026-12-17 の利用者の要望「ずれがあるときだけ、抜かれた人の欄の中に」）。国内順位は自分の上下の
+// ページだけを取るので、範囲の外で人が増えると、抜かれた人がいないのに下がる。取得した範囲を順位の数字で示して短く出し（「範囲の外で動いた」のような
+// 大ざっぱな文にしない）、細かい事（どの更新か・分からない事）は文に指を置くと出る。一覧に人がいれば一覧の上に置き、いなければ（empty）「ありません」の
+// 代わりに出す（範囲の外で抜かれたかもしれないので「ありません」はうそになる＝利用者の指摘。「〜位の中にはいません」も、言い切れる w.none の時だけ）
+const WHY_NAMES = 3;   // 1つの文に出す名前の数（残りは「ほか n人」。全員は文に指を置くと出る）
+
+function rankWhy(w, empty){
+  if(!w) return null;
+  const v = {a: fmt(w.from), b: fmt(w.to), lo: fmt(w.lo), hi: fmt(w.hi)}, sep = t('ui.sep', '・'), lines = [];
+  const names = rows => rows.map(x => tf('home.why.who', '{rank}位 {name}', {rank: fmt(x.countryRank), name: x.name}));
+  const add = (text, tip = '', rows = []) => lines.push({text, tip: [tf('home.why.tip', '{t} の更新で下がった分です', {t: when(w.at)}), tip,
+    rows.length > WHY_NAMES ? names(rows).join(sep) : ''].filter(Boolean).join('\n')});
+  const who = rows => names(rows.slice(0, WHY_NAMES)).join(sep) + (rows.length > WHY_NAMES ? tf('home.why.more', ' ほか{n}人', {n: fmt(rows.length - WHY_NAMES)}) : '');
+  const none = empty && w.none && w.out, named = !w.out && (w.inNew.length || w.back.length || w.also.length);   // named: 名前の文から始まる
+  if(none) lines.push({text: tf('home.why.none', '{lo}〜{hi}位の中にはいません', v), tip: null});
+  if(w.out) add(tf('home.why.out', '{lo}位より上に {n}人入りました', {lo: v.lo, n: fmt(w.out)}));
+  if(w.inNew.length) add(tf('home.why.inNew', '範囲の中に {n}人入りました（{who}）', {n: fmt(w.inNew.length), who: who(w.inNew)}),
+    t('home.why.inNewTip', 'ランキングに戻ってきた人か、範囲の下から上がってきた人です（どちらかは分かりません）'), w.inNew);
+  if(w.back.length) add(tf('home.why.back', '抜き返された人: {who}', {who: who(w.back)}),
+    t('home.why.backTip', '一覧は、比べる時点と今の順位だけを比べるので、途中で抜いた後に抜き返された人は出ません'), w.back);
+  if(w.also.length) add(tf('home.why.also', 'ほかに抜かれた人: {who}', {who: who(w.also)}), '', w.also);
+  const unknownTip = t('home.why.unknownTip', '1回で大きく動いた時や、取得している間に順位が動いた時は、内訳を分けられません');
+  if(!lines.length && !empty) add(tf('home.why.unknown', '{a}位 → {b}位。取得しているのは {lo}〜{hi}位なので、ほかの動きは分かりません', v), unknownTip);
+  else{
+    if(!lines.length) add(t('home.why.unknownWho', 'だれに抜かれたかは分かりません'), unknownTip);
+    if(none) lines[1].text += tf('home.why.move', '（{a}位 → {b}位）', v);   // 範囲は1行目に出ている
+    else if(!named) lines[0].text += tf('home.why.range', '（{a}位 → {b}位。取得しているのは {lo}〜{hi}位）', v);
+    else add(tf('home.why.tail', '{a}位 → {b}位。取得しているのは {lo}〜{hi}位', v));   // 名前の文に続けると、その人の順位に見える
+  }
+  return h('div', {class: 'rankWhy'}, lines.map(x => h('p', {title: x.tip}, x.text)));
 }
 
 // 「自分が伸ばした曲」の列の幅（2026-12-13 の利用者の要望「点数を獲得した曲の一覧の横幅を、アプリ全体の横幅とは別に調整して固定できるように」。
@@ -660,13 +692,14 @@ function review(all){
 
 /** 表の上の1行: このリスト（このセットのこの出力）で増えた総PP・出した時の見込み・遊んだ曲の数 */
 function revSummary(r){
-  const exp = tf('home.revExp', '出した時の見込み {v}', {v: plus(r.expected)});
+  // ScoreSaber の PP の計算が変わる前（PPv3 の前）の出力は、見込みが前の計算の PP なので出さない（review.py。今の結果と比べてしまうため）
+  const exp = r.expected == null ? null : tf('home.revExp', '出した時の見込み {v}', {v: plus(r.expected)});
   return h('div', {class: 'revSum'},
     h('span', {class: 'revSumHead'}, t('home.revSumHead', 'このリスト')),
     h('span', {class: 'revSumGain', title: t('home.revSumGainTip',
       'このリストの曲で増えた総PP（重み付きの合計）。出力の時点の自己ベストの並びに、このリストの新しい自己ベストを全部入れた時の差です。')},
       t('home.revSumGain', '総PP'), ' ', h('b', {class: 'delta ' + (r.gain >= 0.005 ? 'good' : 'flat')}, plus(r.gain))),
-    h('span', {class: 'mute revSumExp', title: isSs()
+    exp && h('span', {class: 'mute revSumExp', title: isSs()
       ? t('home.revExpTipSs', '出した時に見込んだ増え。曲ごとの「総PP見込み」の合計です（ScoreSaber のセットにはクリアの見込みがありません）。')
       : r.expectedClear ? t('home.revExpTip', '出した時に見込んだ増え。プレイリストの画面のまとめと同じく、曲ごとの「クリアの見込み × 総PP見込み」の合計です。')
       : t('home.revExpTipOld', 'この出力はクリアの見込みを残す前の版なので、曲ごとの総PP見込みをそのまま足しています（プレイリストの画面のまとめは、クリアの見込みを掛けた値で、これより小さめ）。')},

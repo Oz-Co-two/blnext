@@ -119,8 +119,8 @@ def _make_api(settings, webview, bs_offer=None, exporter=None, lang_of=None, lan
             return {'ok': True, 'path': p}
 
         def save_playlist(self, preset=None):
-            """プレイリストをファイルに保存する（「名前を付けて保存」で選んだ場所へ。JS から受けるのはセットの id だけ）"""
-            if exporter is None or (preset is not None and not isinstance(preset, str)):
+            """プレイリストをファイルに保存する（「名前を付けて保存」で選んだ場所へ。JS から受けるのはセットの id（文字）か、課題曲リストの番号（数）だけ）"""
+            if exporter is None or isinstance(preset, bool) or (preset is not None and not isinstance(preset, (str, int))):
                 return {'ok': False, 'error': 'bad-request'}
             try:
                 text, fname, done = exporter(preset)

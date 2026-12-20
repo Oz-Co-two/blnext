@@ -15,6 +15,9 @@
 - BeatLeader の設定の画面の画像（web/guide/bl-public-history.png）はここでは作らない（stats.js の howTo の説明）。
 - ホームのプロフィールのカード（home-card.webp。カードと数字のタイル）は、一番新しい出力を1回目の取得の時刻にして（tests/e2e の since_export と同じ）
   「前回の出力から」の差が出る形で撮る。出力の記録を足すので、振り返りの画像の後に撮る。
+- 曲を開いた画像（rec-open.webp）の曲は「手元にある曲」にして、曲の画像に ▶ を出す（作り物の曲のフォルダを置くので、ホームの画像の後に撮る）。
+- 課題曲リストの画像（practice.webp）は、作り物の課題曲リストを1つ作り、タブの並び・今回のプレイリスト・集めた曲の頭・選び方の欄が1枚に入る幅（WIDE）で撮る。
+  1曲に難易度がいくつもある譜面を足す（tests/_lib/practicedata.py の more_diffs）ので、ほかの BeatLeader の画像の後に撮る。
 - ScoreSaber の画像（ss-home.webp）は、作り物の ScoreSaber のデータ（fixture_data が作る）でホームを ScoreSaber の表示にして撮る。設定を変えるので最後に撮る。
 """
 import base64
@@ -23,6 +26,7 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 from PIL import Image
@@ -62,6 +66,19 @@ def REC():
     return ("document.querySelector('.pendBar')?.remove();"
             "document.querySelectorAll('.path').forEach(e => { e.textContent = %s; e.title = ''; });"
             % json.dumps(T('rec.to', '出力先: {p}\\Playlists').replace('{p}', BS_DIR), ensure_ascii=False))
+
+
+def WAIT(cond, then):
+    """cond（JS の式）が真になるまで待ってから then（JS の文）を動かす JS"""
+    return ("(async () => { for(let i = 0; !(%s); i++){ if(i > 200) throw new Error('待っても出ない'); await new Promise(r => setTimeout(r, 50)); } %s })()" % (cond, then))
+
+
+# 曲を開いた所: 開く曲は「手元にある曲」（local_songs。画像に ▶ が出る）
+REC_OPEN = WAIT("document.querySelector('.recList .playBtn')", "document.querySelectorAll('.recList .recRow:not(.head) .songName')[1].click();")
+# 課題曲リスト: 作ったリストのタブを開き、タブの並び（「＋ 課題曲リスト」もここにある）と中身を1つの枠に入れて撮る
+PRACTICE = ("document.querySelector('.practiceTabs .presetTab:not(.add)').click();" + WAIT("document.querySelector('.prCond') && document.querySelector('.prNow .playBtn')",
+            "const m = document.querySelector('.recPage'), w = document.createElement('div'); w.id = 'practiceShot'; m.prepend(w);"
+            " w.append(m.querySelector('.presetTabs'), m.querySelector('.recLayout'));"))
 # ホームの ScoreSaber の表示の上の所（切り替え・名前・プロフィールのカードとタイル）だけを1つの枠に入れて撮る
 SS_TOP = ("const m = document.getElementById('main'), w = document.createElement('div'); w.id = 'ssShot'; m.prepend(w);"
           "w.append(m.querySelector('.homeSrc'), m.querySelector('.pageHead'), m.querySelector('.homeTop'));")
@@ -73,6 +90,36 @@ def since_export(app):
     first = st.q1('SELECT MIN(run_at) AS t FROM player_snapshots')['t']
     with st.tx():
         st.conn.execute("INSERT INTO exports(run_id, exported_at, path, method) VALUES(1, ?, 'x', 'write')", (first,))
+
+
+def local_songs(app):
+    """プレイリストの2曲目（rec-open.webp で開く曲）を「手元にある曲」にする"""
+    from fakesongs import first_songs, put_songs
+    put_songs(app, first_songs(app)[1:2])
+
+
+def practice(app):
+    """課題曲リストを1つ作る（難易度を決めない、初めの形）: 難易度がいくつもある曲・ランク外の曲（作った後に伸ばした）・毎回必ず入れる曲が並ぶ。
+    何曲かは「手元にある曲」にして、曲の画像に ▶ を出す。曲名は作り物のデータと同じ形（日本語を入れない＝英語の画像も同じ物で撮れる）"""
+    from fakesongs import put_songs
+    from practicedata import more_diffs
+    more_diffs(app)
+    p, me, t0 = app.serve.PRACTICE, app.serve.SETTINGS.get('player_id'), int(time.time()) - 5 * 86400
+    key = ('%040x' % 10, 'Standard', 'Hard')
+    rec = lambda acc, at: {'score_id': 5, 'acc': acc, 'timeset': at, 'last_try_time': at, 'play_count': 4, 'modifiers': '', 'full_combo': 0, 'missed_notes': 3, 'bad_cuts': 1}
+    with app.serve.STORE.tx() as t:
+        t.conn.execute('INSERT OR REPLACE INTO beatsaver_maps(hash, fetched_at, payload) VALUES(?,?,?)', (key[0], t0, json.dumps(
+            {'name': 'Song U01', 'mapper': 'Mapper', 'bpm': 174, 'duration': 182, 'diffs': [{'mode': 'Standard', 'difficulty': 'Hard', 'notes': 500, 'nps': 4, 'njs': 16}]})))
+    p.save_record(me, key, rec(0.9012, t0 - 40 * 86400), t0 - 5)
+    lid = p.create({'ja': '練習したい曲', 'en': 'Songs to practice'}[LANG], t0)
+    p.save(lid, {'size': 3, 'pick': 'mix'}, t0)
+    # 先に入れた3曲が今回のプレイリストに並ぶ（満杯になった後に入れた曲は、集めた曲だけ）
+    p.add(lid, [('bl', x) for x in ('LB028', 'LB024')], now=t0)
+    p.put(lid, {(key[0], '', ''): {'song_name': 'Song U01', 'mapper': 'Mapper', 'duration': 182, 'notes': None, 'nps': None, 'njs': None, 'bpm': 174}}, 'x', t0)
+    p.add(lid, [('bl', x) for x in ('LB003', 'LB012', 'LB020', 'LB008')], now=t0)
+    p.always(lid, next(s['song'] for s in p.state(lid)['songs'] if s['name'] == 'Song LB028'), True, t0)
+    p.save_record(me, key, rec(0.9234, t0 + 86400), t0 + 2 * 86400)
+    put_songs(app, ('LB028', 'LB003', 'LB008'))
 
 
 def ss_home(app):
@@ -87,13 +134,14 @@ def ss_home(app):
 SHOTS = [
     # (ファイル名, 画面, 準備の JS, 部品（字か、今の言語で字を作る関数）, 高さの上限[, 開く前の準備（Python。app を受ける）])
     ('rec.webp', 'recommend', None, "document.querySelector('.recMain')", 640),
-    ('rec-open.webp', 'recommend', "document.querySelectorAll('.recList .recRow:not(.head) .songName')[1].click();",
-     "document.querySelectorAll('.recList .recItem')[1]", 620),
     ('home-review.webp', 'home', None, lambda: CARD('home.review', '前回のプレイリストの結果'), 520),
     ('home-changes.webp', 'home', None, lambda: CARD('home.changes', '前回からの変化'), 400),
     ('home-card.webp', 'home', None, "document.querySelector('.homeTop')", 400, since_export),   # 出力の記録を足すので振り返りの後
+    ('rec-open.webp', 'recommend', REC_OPEN, "document.querySelectorAll('.recList .recItem')[1]", 620, local_songs),   # 手元の曲を足すのでホームの後
+    ('practice.webp', 'recommend', PRACTICE, "document.getElementById('practiceShot')", 715, practice),   # 譜面を足すのでほかの BeatLeader の画像の後
     ('ss-home.webp', 'home', SS_TOP, "document.getElementById('ssShot')", 400, ss_home),   # 設定を変えるので最後
 ]
+WIDE = {'practice.webp': 1250}   # この幅の画面で撮る物（ほかは WIDTH）。課題曲リストは、選び方の欄が一覧の右に並ぶ幅
 
 
 def settle(app):
@@ -140,9 +188,9 @@ def shoot(lang):
             for p in s.presets():
                 if p['name'] == settings_mod.FIRST_NAME:
                     s.rename_preset(p['id'], settings_mod.NAMES['en']['first'])
-        # 縦に長い画面でも全部が見えるよう窓を高くする（#main の中のスクロールは撮れないため）
-        app.call('Emulation.setDeviceMetricsOverride', width=WIDTH, height=3000, deviceScaleFactor=DSF, mobile=False)
         for name, screen, prep, expr, max_h, *py in SHOTS:
+            # 縦に長い画面でも全部が見えるよう窓を高くする（#main の中のスクロールは撮れないため）
+            app.call('Emulation.setDeviceMetricsOverride', width=WIDE.get(name, WIDTH), height=3000, deviceScaleFactor=DSF, mobile=False)
             if py:
                 py[0](app)
             app.open(screen)

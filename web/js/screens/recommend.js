@@ -7,11 +7,13 @@
 // ScoreSaber のセット（R.source が 'ss'。2026-12-09）は、BeatLeader にしか無い物（JD・RT・pass/acc/tech・クリアの見込み・
 // 未クリア・統計の公開の警告など）を出さず、譜面のページは ScoreSaber の物を開く（open/scoresaber）。
 // 自分のリプレイは、どちらのセットでも BeatLeader と ScoreSaber の両方のボタンを出す（replays.js）
+// 課題曲リストのタブを開いている時（P.openPractice）は、タブの並び・右のボタン・枠・出力の欄はここの物を使い、中身は practice.js が出す
 // リストは作った時のまま（serve.py の「おすすめ」）。データを取り直して変わる時は上に知らせ、「作り直す」を押した時だけ入れ替える。
 // 条件を変える・外す・固定などの操作をした時は、その場で今のデータで作り直す
 import { api, native } from '../api.js';
 import { t, tf } from '../i18n.js';
 import { h, fmt, songCover } from '../util.js';
+import { when, daysAgo, dateOnly, dateDays, pct, diffName, mmss, njsText, featLine, headRow, sortBy, dragRows, listKeys } from '../listparts.js';
 import { toast } from '../main.js';
 import * as refresh from '../refresh.js';
 import { choose as chooseBsDir } from '../bsdir.js';
@@ -20,10 +22,11 @@ import { P, load as loadPresets, tabs as presetTabs, current as currentPreset, d
 import { coverButton } from '../cover.js';
 import { roughText, warnPrivate } from '../stats.js';
 import * as replays from '../replays.js';
+import * as practice from './practice.js';
+import { onChange as onPracticeChange } from '../practicelists.js';
 
 let R = null, S = null, sel = null, open = new Set(), main = null, CTX = null;
 let sortKey = null, sortDir = 1;   // 最後に見出しで並べ替えた列と向き（今の並びがその順のままの時だけ、見出しに印を出す）
-let drag = null;                   // ドラッグで動かしている曲の ID
 let orderQ = Promise.resolve(), orderSeq = 0;   // 並びの保存は送った順に1つずつ（続けて動かした時に、前の応答で戻らないように）
 let COVER = null;                  // 今のセットのプレイリストの画像（data: URL）
 let COOL = [];                     // クールダウンの値が今のセットと共通のセット（settings/get・save の coolGroup）
@@ -100,6 +103,7 @@ const COLS = [
 export async function render(m, ctx){
   main = m; CTX = ctx;
   await loadPresets();
+  if(P.openPractice != null) return renderPractice();
   const preset = P.active, before = rebuilt;
   const [r0, s, c, oc] = await Promise.all([api('recommend', {preset}), api('settings/get', {preset}), api('cover/get', {preset}),
     ONECLICK === undefined ? api('oneclick/info') : null]);
@@ -111,7 +115,7 @@ export async function render(m, ctx){
   if(!r.ok || !r.hasData){
     // セットが2つ以上ならタブも出す（ScoreSaber のセットだけデータが無い時に、ほかのセットへ移れるように）
     const ss = r.ok && r.source === 'ss';
-    main.append(P.list.length > 1 ? presetTabs(() => { sel = null; open.clear(); main.replaceChildren(); render(main, CTX); }) : '',
+    main.append(P.list.length > 1 || P.practice.length ? presetTabs(repick, null, true, true) : '',
       h('section', {class: 'card empty'},
         h('h2', {}, ss ? t('rec.noDataSs', 'まだ ScoreSaber のリストを作れません') : t('rec.noData', 'まだリストを作れません')),
         h('p', {class: 'mute'}, refresh.running() ? t('rec.loading', 'データを取得しています。終わると自動で表示します。')
@@ -126,36 +130,66 @@ export async function render(m, ctx){
   draw();
 }
 
-function draw(){
+// 課題曲リストを開いた（中身は practice.js）。出力先・ワンクリックのアプリはセットと同じ物を使うので、設定も読む
+async function renderPractice(){
+  const id = P.openPractice, before = rebuilt;
+  const [s, oc] = await Promise.all([api('settings/get', {preset: P.active}), ONECLICK === undefined ? api('oneclick/info') : null, practice.load(id)]);
+  if(oc) ONECLICK = oc.ok ? oc.app : null;
+  if(before !== rebuilt) await practice.load(id);   // 読んでいる間に作り直しが終わった
+  if(P.openPractice !== id) return;
+  S = s.ok ? s.values : null;
+  R = null;
+  redraw();
+}
+
+/** 開いている物（セットか課題曲リスト）を描き直す・読み直す */
+const redraw = () => { if(P.openPractice != null) practice.draw(HOST); else if(R) draw(); };
+const reload = () => P.openPractice != null ? practice.reload(HOST) : reloadRec();
+onPracticeChange(() => { if(shown()) redraw(); });   // 課題曲リストが増えた・減った時に、タブの並びと右のボタンを合わせる（practicelists.js）
+
+/** タブを切り替えた・セットや課題曲リストを足した後に、画面を読み直す */
+function repick(){ sel = null; open.clear(); main.replaceChildren(); render(main, CTX); }
+
+/** 枠: 上にタブの並びと右のボタン、下に左の欄（まとめ・一覧など）と右の条件の欄。スクロールの位置は保つ */
+function frame(left, right){
   const keep = main.scrollTop;
-  const repick = () => { sel = null; open.clear(); main.replaceChildren(); render(main, CTX); };
-  const many = P.list.length > 1;
+  main.replaceChildren(h('div', {class: 'recPage'}, bar(),
+    h('div', {class: 'recLayout', inert: !!BUSY}, h('div', {class: 'recMain'}, left), right)));
+  watchCond();
+  main.scrollTop = keep;
+}
+
+function draw(){
+  frame([pendingBar(), summary(), list(), runners()], conditions());
+  loadReplays();
+}
+
+/** タブの並びと、その右のボタン。「全部の…」は、セットが2つ以上か、課題曲リストがある時に出す（課題曲リストも一緒に動く） */
+function bar(){
+  const pr = P.openPractice != null, withPr = P.practice.length > 0, many = P.list.length > 1 || withPr;
+  const also = withPr ? '\n' + t('pr.allTip', '課題曲リスト（曲がある物）も一緒に行います') : '';
   const tools = [
     // 難しさ違いのセットを一度に作る（遊び比べる用。presets.js）
-    difficultySetButton((id, n) => {
+    pr ? null : difficultySetButton((id, n) => {
       repick();
       toast(tf('rec.dsDone', '難しさ違いのセットを {n} つ作りました。「全部のセットを書き込む」でまとめてゲームに入れられます。', {n}), 'ok');
       warnStats();   // 開いているのは作ったセット（ScoreSaber のセットなら出さない）
     }),
     // 組のセット（ほかのセットと同じ曲を入れないセットどうし）を、知らせが出ていない時でも交互に選び直せるように
-    inGroup(S && S.exclude_other_sets) ? h('button', {class: 'small groupBtn', onclick: () => rebuildDialog(doRebuild),
+    !pr && inGroup(S && S.exclude_other_sets) ? h('button', {class: 'small groupBtn', onclick: () => rebuildDialog(doRebuild),
       title: t('rec.groupTip', '組のセット（ほかのセットと同じ曲を入れないセットどうし）のリストを、易しいセットから1曲ずつ交互に選び直します')},
       t('rec.groupBtn', '組を交互に選び直す')) : null,
     many ? h('button', {class: 'small rebuildAll', onclick: rebuildAll, title: t('rec.rebuildAllTip',
-      '全部のセットのリストを、今のデータで作り直します。組のセット（ほかのセットと同じ曲を入れないセットどうし）は易しいセットから1曲ずつ交互に選び、ほかのセットは1つずつ作り直します。ゲームへの書き込みはしません')},
+      '全部のセットのリストを、今のデータで作り直します。組のセット（ほかのセットと同じ曲を入れないセットどうし）は易しいセットから1曲ずつ交互に選び、ほかのセットは1つずつ作り直します。ゲームへの書き込みはしません') + also},
       BUSY === 'all' ? t('rec.rebuildingAll', '作り直しています…') : t('rec.rebuildAll', '全部のセットを作り直す')) : null,
-    many ? h('button', {class: 'small', onclick: exportAll, title: t('rec.allTip', '全部のセットのプレイリストを、それぞれのファイル名で Beat Saber のフォルダに書き込みます')},
+    many ? h('button', {class: 'small', onclick: exportAll, title: t('rec.allTip', '全部のセットのプレイリストを、それぞれのファイル名で Beat Saber のフォルダに書き込みます') + also},
       t('rec.exportAll', '全部のセットを書き込む')) : null,
     many && ONECLICK ? h('button', {class: 'small', onclick: oneClickAll,
-      title: tf('rec.ocAllTip', '全部のセットのプレイリストを {app} に1つずつ渡して入れてもらいます。足りない曲も {app} がその場でダウンロードします', {app: appName(ONECLICK)})},
+      title: tf('rec.ocAllTip', '全部のセットのプレイリストを {app} に1つずつ渡して入れてもらいます。足りない曲も {app} がその場でダウンロードします', {app: appName(ONECLICK)}) + also},
       ONECLICK === 'other' ? t('rec.ocAll', '全部のセットをワンクリックで入れる') : tf('rec.ocAllApp', '全部のセットを {app} で入れる', {app: ONECLICK})) : null,
   ];
   if(BUSY) tools.forEach(b => { if(b) b.disabled = true; });
-  main.replaceChildren(h('div', {class: 'recPage'}, presetTabs(repick, tools),
-    h('div', {class: 'recLayout', inert: !!BUSY}, h('div', {class: 'recMain'}, pendingBar(), summary(), list(), runners()), conditions())));
-  watchCond();
-  main.scrollTop = keep;
-  loadReplays();
+  return presetTabs(repick, tools, true, true);
 }
 
 // 条件の欄（一覧の右に置く時）は、欄の中ではスクロールさせず、全体のスクロール1つにする（2026-11-09 の利用者の要望。文字を大きく
@@ -185,10 +219,12 @@ function fitCond(){
 
 // この画面を出している（ほかの画面へ移った・セットを切り替えて描き直している途中なら false。どちらも本文を先に空にする）
 const shown = () => !!main && !!main.querySelector('.recPage');
+// セット id を開いたまま（ほかのセット・課題曲リストのタブに移っていない）
+const opened = id => id === P.active && P.openPractice == null;
 
 async function reloadRec(){
   const r = await api('recommend', {preset: P.active});
-  if(r.ok && r.hasData && r.preset === P.active && shown()){ R = r; draw(); }   // 待つ間に画面やセットを変えたら描かない
+  if(r.ok && r.hasData && opened(r.preset) && shown()){ R = r; draw(); }   // 待つ間に画面やセットを変えたら描かない
 }
 
 // 自己ベストの時の JD は、リプレイのファイルの頭を読んで出す（まだ読んでいない曲がある時だけ。数秒かかる）
@@ -200,7 +236,7 @@ async function loadReplays(){
   jdLoading = true;
   let r;
   try { r = await api('recommend/replays', {preset}); } finally { jdLoading = false; }
-  if(preset !== P.active || document.body.dataset.screen !== 'recommend') return;   // 待つ間に画面やセットを変えた
+  if(!opened(preset) || document.body.dataset.screen !== 'recommend') return;   // 待つ間に画面やセットを変えた
   if(r.ok && r.hasData) R = r;
   draw();   // 読めなかった曲は「読み込めませんでした」にする
 }
@@ -236,13 +272,13 @@ async function rebuild(){
 async function runRebuild(kind, name, body){
   if(BUSY) return null;
   BUSY = kind;
-  draw();
+  redraw();
   const r = await api(name, {preset: P.active, ...body});
   BUSY = null;
   rebuilt++;
   if(!shown()) return r;
-  if(r.ok && r.hasData && r.preset === P.active){ R = r; sel = null; draw(); }
-  else { draw(); if(r.ok) await reloadRec(); }
+  if(r.ok && r.hasData && opened(r.preset)){ R = r; sel = null; draw(); }
+  else { redraw(); if(r.ok) await reload(); }
   return r;
 }
 
@@ -279,35 +315,18 @@ function rebuiltAllText(r){
   const which = ids => long ? tf('rec.raCount', '{n}個', {n: ids.length}) : names(ids);
   const how = [drafted.length ? tf('rec.raDrafted', '交互に選んだ: {v}', {v: which(drafted)}) : '',
     r.single.length ? tf('rec.raSingle', '個別: {v}', {v: which(r.single)}) : ''].filter(Boolean).join(t('ui.slash', ' ／ '));
+  const sets = r.failed.filter(x => x.preset), badPr = r.failed.filter(x => x.practice).map(x => x.name);   // 課題曲リストは practice（番号）
   const why = code => code === 'no-data' ? t('rec.raNoData', 'データがまだありません。上の「更新」で取得してください')
     : code === 'internal' ? t('rec.raInternal', '計算に失敗しました') : presetErr(code);
   return [n ? tf('rec.raDone', '{n}個のセットを作り直しました（{how}）。', {n, how}) : '',
-    ...[...new Set(r.failed.map(x => x.error))].map(code => tf('rec.raFailed', '作れなかったセット: {names}（{why}）。', {
-      names: names(r.failed.filter(x => x.error === code).map(x => x.preset)), why: why(code)}))].filter(Boolean).join(' ');
+    (r.practice || []).length ? tf('pr.raDone', '課題曲リスト {n}個も作り直しました。', {n: r.practice.length}) : '',
+    ...[...new Set(sets.map(x => x.error))].map(code => tf('rec.raFailed', '作れなかったセット: {names}（{why}）。', {
+      names: names(sets.filter(x => x.error === code).map(x => x.preset)), why: why(code)})),
+    badPr.length ? tf('pr.raFailed', '作れなかった課題曲リスト: {names}。', {names: badPr.join(t('ui.sep', '・'))}) : ''].filter(Boolean).join(' ');
 }
-
-// 時刻の表示（月/日 時:分）と、日付＋何日前
-function when(sec){
-  return new Date(sec * 1000).toLocaleString('ja-JP', {month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit'});
-}
-function daysAgo(sec){
-  const d = Math.floor((Date.now() / 1000 - sec) / 86400);
-  return d <= 0 ? t('rec.today', '今日') : tf('rec.daysAgo', '{n}日前', {n: d});
-}
-function dateOnly(sec){
-  return new Date(sec * 1000).toLocaleDateString('ja-JP', {year: 'numeric', month: 'numeric', day: 'numeric'});
-}
-function dateDays(sec){ return tf('rec.dateDays', '{d}（{ago}）', {d: dateOnly(sec), ago: daysAgo(sec)}); }
-
-function pct(v, d = 2){ return v == null ? '—' : fmt(100 * v, d) + '%'; }
-function diffName(s){ return ({ExpertPlus: 'Expert+'})[s] || s || ''; }
-function mmss(sec){ return sec ? Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0') : '—'; }
 
 function summary(){
   const sm = R.summary;
-  const tgt = S ? S.beat_saber_dir : '';
-  const none = !R.items.length;
-  const ocLabel = ONECLICK && ONECLICK !== 'other' ? tf('rec.oneclickApp', '{app} で入れる', {app: ONECLICK}) : t('rec.oneclick', 'ワンクリックで入れる');
   return h('section', {class: 'card recSum'},
     h('div', {class: 'sumHead'},
       // 押すと画像を選ぶ小さな画面（cover.js。色違い・ファイルから読み込む）。変えたらその場で絵を差し替える
@@ -327,24 +346,36 @@ function summary(){
         h('div', {class: 'mute'}, tf('rec.rankTo', '国内 #{a} → #{b}', {a: fmt(sm.rank), b: fmt(sm.newRank)}),
           sm.passed ? ' ' + tf('rec.passN', '（{n}人を抜く）', {n: sm.passed}) : ''),
         roughText(R) ? h('div', {class: 'mute small recRough'}, roughText(R)) : null)),
-    h('div', {class: 'outRow'},
-      h('div', {class: 'outBox'},
-        h('button', {class: 'primary', onclick: doExport, disabled: none,
-          title: t('rec.writeTip', 'Beat Saber のフォルダの Playlists に書き込みます（毎回同じファイルを上書き）')}, t('rec.write', 'Beat Saber に書き込む')),
-        h('div', {class: 'pathRow'},
-          h('span', {class: 'mute small path', title: tgt ? tgt + '\\Playlists\\' + (S ? S.output_filename : '') : ''},
-            tgt ? tf('rec.to', '出力先: {p}\\Playlists', {p: tgt}) : t('rec.noDir', '出力先が未設定')),
-          h('button', {class: 'small linkBtn', onclick: () => pickDir()}, tgt ? t('rec.changeDir', '変える') : t('rec.pickDir', '選ぶ')))),
-      h('div', {class: 'outBox'},
-        h('button', {class: 'primary', onclick: doOneClick, disabled: none || ONECLICK === null,
-          title: t('rec.oneclickTip', 'BeatSaver などのサイトの「One-Click」と同じ方法で、BSManager などのアプリを起動してプレイリストを入れてもらいます。足りない曲もアプリがダウンロードします')}, ocLabel),
-        h('div', {class: 'mute small'}, ONECLICK === null
-          ? t('rec.oneclickNone', 'BSManager の設定でワンクリックを有効にすると使えます')
-          : t('rec.oneclickHint', 'アプリが入っている全部の版に入れます'))),
-      h('div', {class: 'outBox'},
-        h('button', {onclick: doSaveFile, disabled: none, title: t('rec.fileTip', '.bplist のファイルとして好きな場所に保存します')},
-          t('rec.file', 'ファイルに保存…')),
-        h('div', {class: 'mute small'}, t('rec.fileHint', '人に渡す・手で入れる時に')))));
+    outRow(setOut()));
+}
+
+// ---- 出力の欄と3つのボタン（開いているセットも、課題曲リストも） ----
+/** 開いているセットの出力の仕方（課題曲リストは practice.js が同じ形で渡す）: 呼ぶ API と送る物・exe 版の「名前を付けて保存」に渡す物
+ *  （セットの id か課題曲リストの番号）・出す曲が無いか・ファイル名・出した後にする事 */
+const setOut = () => ({api: {write: 'export', oneclick: 'export/oneclick', file: 'export/file'}, body: {preset: P.active}, id: P.active,
+  none: !R.items.length, filename: S ? S.output_filename : '', done: () => { reload(); warnStats(); }});
+
+function outRow(o){
+  const tgt = S ? S.beat_saber_dir : '', none = o.none;
+  const ocLabel = ONECLICK && ONECLICK !== 'other' ? tf('rec.oneclickApp', '{app} で入れる', {app: ONECLICK}) : t('rec.oneclick', 'ワンクリックで入れる');
+  return h('div', {class: 'outRow'},
+    h('div', {class: 'outBox'},
+      h('button', {class: 'primary', onclick: () => doExport(o), disabled: none,
+        title: t('rec.writeTip', 'Beat Saber のフォルダの Playlists に書き込みます（毎回同じファイルを上書き）')}, t('rec.write', 'Beat Saber に書き込む')),
+      h('div', {class: 'pathRow'},
+        h('span', {class: 'mute small path', title: tgt ? tgt + '\\Playlists\\' + o.filename : ''},
+          tgt ? tf('rec.to', '出力先: {p}\\Playlists', {p: tgt}) : t('rec.noDir', '出力先が未設定')),
+        h('button', {class: 'small linkBtn', onclick: () => pickDir()}, tgt ? t('rec.changeDir', '変える') : t('rec.pickDir', '選ぶ')))),
+    h('div', {class: 'outBox'},
+      h('button', {class: 'primary', onclick: () => doOneClick(o), disabled: none || ONECLICK === null,
+        title: t('rec.oneclickTip', 'BeatSaver などのサイトの「One-Click」と同じ方法で、BSManager などのアプリを起動してプレイリストを入れてもらいます。足りない曲もアプリがダウンロードします')}, ocLabel),
+      h('div', {class: 'mute small'}, ONECLICK === null
+        ? t('rec.oneclickNone', 'BSManager の設定でワンクリックを有効にすると使えます')
+        : t('rec.oneclickHint', 'アプリが入っている全部の版に入れます'))),
+    h('div', {class: 'outBox'},
+      h('button', {onclick: () => doSaveFile(o), disabled: none, title: t('rec.fileTip', '.bplist のファイルとして好きな場所に保存します')},
+        t('rec.file', 'ファイルに保存…')),
+      h('div', {class: 'mute small'}, t('rec.fileHint', '人に渡す・手で入れる時に'))));
 }
 
 const oldSummary = () => R.items.length > 0 && R.items.every(x => x.gain_up == null);
@@ -359,6 +390,11 @@ function counts(){
 }
 
 const METHOD = {write: 'Beat Saber に書き込み', oneclick: 'ワンクリック', file: 'ファイルに保存'};
+/** 「前回の出力（時刻・方法）」 */
+function exportedAt(e){
+  const how = e.method === 'oneclick' && e.app && e.app !== 'other' ? e.app : t('rec.method.' + e.method, METHOD[e.method] || e.method);
+  return h('span', {class: 'when'}, tf('rec.expAt', '前回の出力（{at}・{how}）', {at: when(e.at), how}));
+}
 // いつ作ったリストか（元にしたデータの取得の時刻も）と、前回の出力（Beat Saber に入っている物）と同じか
 function listState(){
   const made = h('div', {class: 'mute small listAt'},
@@ -366,8 +402,7 @@ function listState(){
       m: R.madeAt ? when(R.madeAt) : '—', d: R.dataAt ? when(R.dataAt) : '—'})));
   const e = R.lastExport;
   if(!e) return [made, h('div', {class: 'mute small'}, t('rec.notExported', 'まだ出力していません'))];
-  const how = e.method === 'oneclick' && e.app && e.app !== 'other' ? e.app : t('rec.method.' + e.method, METHOD[e.method] || e.method);
-  const at = h('span', {class: 'when'}, tf('rec.expAt', '前回の出力（{at}・{how}）', {at: when(e.at), how}));
+  const at = exportedAt(e);
   const added = R.items.filter(x => x.in_export === false).length;
   if(!added && !e.dropped.length)
     return [made, h('div', {class: 'okText small'}, '✓ ', at, t('rec.expSame', 'と同じ曲です'))];
@@ -405,16 +440,9 @@ const GROUPS = ['played', 'new', 'tried', 'challenge'];
 const GROUP_NAMES = {played: 'プレイ済み', new: '新曲', tried: '未クリア', challenge: '挑戦'};
 function groupOf(c){ return c.challenge ? 'challenge' : c.kind === 'played' ? 'played' : c.tried ? 'tried' : 'new'; }
 
-// 見出しで並べ替えた時の曲の ID の並び。値の無い物は向きによらず最後。同じ値の曲は今の並びのまま
+// 見出しで並べ替えた時の曲の ID の並び
 function sortedIds(key, dir){
-  const val = c => key === 'song' ? (c.song || '').toLowerCase() : key === 'kind' ? GROUPS.indexOf(groupOf(c)) : c[key];
-  return idsOf([...R.items].sort((a, b) => {
-    const x = val(a), y = val(b);
-    if(x == null && y == null) return 0;
-    if(x == null) return 1;
-    if(y == null) return -1;
-    return (x < y ? -1 : x > y ? 1 : 0) * dir;
-  }));
+  return idsOf(sortBy(R.items, c => key === 'song' ? (c.song || '').toLowerCase() : key === 'kind' ? GROUPS.indexOf(groupOf(c)) : c[key], dir));
 }
 
 // 並びを保存する（作り直さない）。ids＝曲の ID の並び。null なら基本の並びに戻す。動かした時は先に画面を変えてから送る
@@ -426,34 +454,28 @@ async function setOrder(ids){
     draw(); focusList();
   }
   const r = await (orderQ = orderQ.then(() => api('recommend/order', ids ? {preset, ids} : {preset, default: true})));
-  if(seq !== orderSeq || preset !== P.active || document.body.dataset.screen !== 'recommend') return;   // 後から動かした・画面を変えた
+  if(seq !== orderSeq || !opened(preset) || document.body.dataset.screen !== 'recommend') return;   // 後から動かした・画面を変えた
   if(!r.ok || !r.hasData){ toast(t('rec.orderFail', '並べ替えられませんでした'), 'err'); await reloadRec(); return; }
   R = r;
   draw(); focusList();
 }
 
-function headRow(sortable){
+function head(sortable){
   // 印を出すのは、今の並びが最後に押した見出しの順のままの時だけ（その後に動かした・作り直した時は出さない）
   const marked = sortable && sortKey && sortedIds(sortKey, sortDir).join('\n') === idsOf(R.items).join('\n') ? sortKey : null;
-  return h('div', {class: 'recRow head'}, COLS.map(c => {
-    const label = c.i18n ? t(c.i18n, c.label) : c.label;
-    const tip = c.tip ? t(c.i18n + 'Tip', c.tip) : null;
-    if(!sortable || !c.key || !label) return h('span', {class: c.num ? 'num' : '', title: tip}, label);
-    const on = marked === c.key;
-    return h('button', {class: 'th' + (c.num ? ' num' : '') + (on ? ' on' : ''),
-      title: (tip ? tip + '\n' : '') + t('rec.sortTip', '押すとこの列の順に並べ替えます（その順でプレイリストに書き出します。もう一度押すと逆の順）'),
-      onclick: () => {
-        sortDir = on ? -sortDir : c.first;
-        sortKey = c.key;
-        setOrder(sortedIds(sortKey, sortDir));
-      }}, label, on ? h('span', {class: 'sortMark'}, sortDir > 0 ? '▲' : '▼') : null);
-  }));
+  const cols = COLS.map(c => ({...c, label: c.i18n ? t(c.i18n, c.label) : c.label, tip: c.tip ? t(c.i18n + 'Tip', c.tip) : null}));
+  return headRow(cols, {marked, dir: sortDir, onSort: !sortable ? null : (key, on) => {
+    sortDir = on ? -sortDir : COLS.find(c => c.key === key).first;
+    sortKey = key;
+    setOrder(sortedIds(sortKey, sortDir));
+  }});
 }
+const DRAG = dragRows({ids: () => idsOf(R.items), onOrder: ids => setOrder(ids)});   // 行の左の持ち手でつかんで並べ替える（listparts.js）
 
 function list(){
   const items = viewItems();
   const allOpen = items.length > 0 && items.every(x => open.has(x.leaderboard_id));
-  return h('section', {class: 'card recList', tabindex: '0', onkeydown: onKey, ondragenter: dragOver, ondragover: dragOver, ondrop: drop},
+  return h('section', {class: 'card recList', tabindex: '0', onkeydown: onKey, ...DRAG.box},
     h('div', {class: 'cardHead listHead'},
       h('div', {class: 'listTitle'}, h('h2', {}, t('rec.list', '次回のプレイリスト')),
         items.length ? h('button', {class: 'small openAll', onclick: () => {
@@ -467,7 +489,7 @@ function list(){
         t('rec.orderReset', '基本の並びに戻す')),
       h('span', {class: 'mute small'}, t('rec.orderHint',
         'この順でプレイリストに書き出します。見出しを押す・行の左の ⋮⋮ をドラッグする・Alt+↑↓ で並べ替えられます。'))) : null,
-    headRow(true), sections(items));
+    head(true), sections(items));
 }
 
 // 一覧の行。基本の並びのままの時は、区分の切れ目に区分の名前を出す（手で並べた時は区分が混ざるので出さない）
@@ -483,55 +505,9 @@ function sections(items){
   });
 }
 
-// ドラッグで並べ替える（行の左の持ち手でつかむ。開いた欄のある行も、欄ごと動く）。指している行の上半分ならその前、
-// 下半分なら後ろに入れ、その位置に線を出す
-function dragStart(e, id){
-  drag = id;
-  const item = e.currentTarget.closest('.recItem');
-  item.classList.add('dragging');
-  if(e.dataTransfer){
-    e.dataTransfer.effectAllowed = 'move';
-    e.dataTransfer.setData('text/plain', id);
-    e.dataTransfer.setDragImage(item, 24, 18);
-  }
-}
-function dropAt(e){
-  const item = e.target instanceof Element ? e.target.closest('.recItem') : null;
-  if(!item) return null;
-  const r = item.getBoundingClientRect();
-  return {item, after: e.clientY > r.top + r.height / 2};
-}
-function clearDrop(){ main.querySelectorAll('.dropBefore, .dropAfter').forEach(x => x.classList.remove('dropBefore', 'dropAfter')); }
-function dragOver(e){
-  const p = drag && dropAt(e);
-  if(!p) return;
-  e.preventDefault();
-  if(e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-  const cls = p.item.dataset.item === drag ? null : p.after ? 'dropAfter' : 'dropBefore';
-  if(cls && p.item.classList.contains(cls)) return;
-  clearDrop();
-  if(cls) p.item.classList.add(cls);
-}
-function drop(e){
-  const id = drag, p = id && dropAt(e);
-  if(!p) return;
-  e.preventDefault();
-  dragEnd();
-  const now = idsOf(R.items), ids = now.filter(x => x !== id);
-  const i = ids.indexOf(p.item.dataset.item);
-  if(i < 0) return;   // 自分の上に落とした
-  ids.splice(i + (p.after ? 1 : 0), 0, id);
-  if(ids.join('\n') !== now.join('\n')) setOrder(ids);
-}
-function dragEnd(){
-  drag = null;
-  clearDrop();
-  main.querySelectorAll('.recItem.dragging').forEach(x => x.classList.remove('dragging'));
-}
-
 function toggle(id){
   if(open.delete(id)) return;
-  replays.again(R.source, id);   // 自分のリプレイを前に確かめられなかった時は、もう一度確かめる
+  replays.again({source: R.source, id});   // 自分のリプレイを前に確かめられなかった時は、もう一度確かめる
   open.add(id);
 }
 
@@ -546,7 +522,7 @@ function row(c, runner){
       tagLine(c),
       h('span', {class: 'line1'}, h('span', {class: 'songName'}, c.song || id), ' ', h('span', {class: 'mute'}, diffName(c.difficulty)),
         c.mode !== 'Standard' ? h('span', {class: 'mute'}, ' ' + c.mode) : null),
-      h('span', {class: 'line2 mute'}, featLine(c)))),
+      h('span', {class: 'line2 mute'}, featLine(c, feat)))),
     h('span', {class: 'num two'}, h('span', {}, fmt(c.stars, 2)),
       c.pass_rating != null ? feat('pass', c.pass_rating, 'pass ' + fmt(c.pass_rating, 1), 'small') : null),
     h('span', {class: 'num'}, mmss(c.duration)),
@@ -574,9 +550,7 @@ function row(c, runner){
   if(runner) return body.length > 1 ? h('div', {class: 'recGroup'}, ...body) : r;
   // 一覧の行は、持ち手（行の左。.recRow の格子の外）と行と開いた欄をまとめて1つ（ドラッグで一緒に動く）
   return h('div', {class: 'recItem' + (body.length > 1 ? ' recGroup' : ''), dataset: {item: id}},
-    h('span', {class: 'grip', draggable: true, title: t('rec.gripTip', 'つかんで上下に動かすと並べ替えます（この順でプレイリストに書き出します）'),
-      ondragstart: e => dragStart(e, id), ondragend: dragEnd}, '⋮⋮'),
-    ...body);
+    DRAG.grip(id), ...body);
 }
 
 // 一覧の「総PP」の説明: 自己ベストを超える見込みと超えた時の増え（推定の幅。recommend.py）・クリアできる見込み
@@ -609,19 +583,6 @@ function tagLine(c){
       t('rec.notInExport', '前回なし')) : null,
   ].filter(Boolean);
   return xs.length ? h('span', {class: 'tagLine'}, xs) : null;
-}
-
-const njsText = v => 'NJS ' + fmt(v, v % 1 ? 1 : 0);
-// 曲名の下の行: NJS・BPM・ノーツ数・1秒あたりのノーツ数・マッパー（「これは無理」を一覧で見分けられるように）
-function featLine(c){
-  const xs = [
-    c.njs != null ? feat('njs', c.njs, njsText(c.njs)) : null,
-    c.bpm != null ? h('span', {}, 'BPM ' + fmt(c.bpm, 0)) : null,
-    c.notes != null ? h('span', {}, tf('rec.notes', '{n}ノーツ', {n: fmt(c.notes)})) : null,
-    c.nps != null ? feat('nps', c.nps, tf('rec.nps', '{v}/秒', {v: fmt(c.nps, 1)})) : null,
-    c.mapper ? h('span', {}, c.mapper) : null,
-  ].filter(Boolean);
-  return xs.flatMap((x, i) => i ? [' · ', x] : [x]);
 }
 
 // 開いた欄の「譜面」: BeatLeader の評価・譜面の数値・BeatSaver のタグと、自分のリプレイ（BeatLeader・ScoreSaber）・譜面のランキングのページを開くボタン
@@ -839,12 +800,13 @@ function runners(){
   return h('section', {class: 'card recList'},
     h('div', {class: 'cardHead'}, h('h2', {}, t('rec.runners', '次点')),
       h('span', {class: 'mute small'}, t('rec.runnersHint', '選んだ曲（無ければ一番下の曲）と入れ替えます'))),
-    headRow(false), R.runnersUp.map(c => row(c, true)));
+    head(false), R.runnersUp.map(c => row(c, true)));
 }
 
 async function act(action, id, extra = {}){
   const r = await api('recommend/action', {action, id, preset: P.active, ...extra});
   if(!r.ok){ toast(t('rec.actFail', '操作に失敗しました'), 'err'); return; }
+  if(P.openPractice != null) return;   // 待つ間に課題曲リストのタブへ移った
   R = r;
   if(action === 'remove' || action === 'never'){
     const ids = viewItems().map(x => x.leaderboard_id);
@@ -868,32 +830,11 @@ function swapIn(id){
 function focusList(){ const el = main.querySelector('.recList'); if(el) el.focus({preventScroll: true}); }
 
 function onKey(e){
-  const ids = idsOf(viewItems());   // 見えている並び（＝書き出す順）のとおりに動く
-  if(!ids.length) return;
-  let i = ids.indexOf(sel);
-  if((e.key === 'ArrowDown' || e.key === 'ArrowUp') && e.altKey){   // 選んだ曲を1つ上・下へ動かす（並びを保存する）
-    e.preventDefault();
-    const j = i + (e.key === 'ArrowDown' ? 1 : -1);
-    if(i < 0 || j < 0 || j >= ids.length) return;
-    [ids[i], ids[j]] = [ids[j], ids[i]];
-    setOrder(ids);
-    const el = main.querySelector('.recRow.sel'); if(el) el.scrollIntoView({block: 'nearest'});
-  }else if(e.key === 'ArrowDown' || e.key === 'ArrowUp'){
-    e.preventDefault();
-    i = i < 0 ? 0 : Math.max(0, Math.min(ids.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)));
-    sel = ids[i]; draw(); focusList();
-    const el = main.querySelector('.recRow.sel'); if(el) el.scrollIntoView({block: 'nearest'});
-  }else if(e.key === ' ' && sel){
-    e.preventDefault();
-    const c = R.items.find(x => x.leaderboard_id === sel);
-    if(c) act(c.pinned ? 'unpin' : 'pin', sel);
-  }else if((e.key === 'Delete' || e.key === 'Backspace') && sel){
-    e.preventDefault();
-    act('remove', sel);
-  }else if(e.key === 'Enter' && sel){
-    toggle(sel);
-    draw(); focusList();
-  }
+  listKeys(e, {ids: idsOf(viewItems()), sel, order: setOrder,   // 見えている並び（＝書き出す順）のとおりに動く
+    select: id => { sel = id; draw(); focusList(); },
+    space: id => { const c = R.items.find(x => x.leaderboard_id === id); if(c) act(c.pinned ? 'unpin' : 'pin', id); },
+    remove: id => act('remove', id),
+    open: id => { toggle(id); draw(); focusList(); }});
 }
 
 // 条件（変えたらすぐ保存して組み立て直す）。広い時は一覧の右、狭い時は一覧の上（base.css の @container main）。
@@ -1020,28 +961,26 @@ async function setCond(key, value, el){
 function pickDir(then){
   chooseBsDir(path => {
     S.beat_saber_dir = path;
-    draw();
+    redraw();
     toast(tf('rec.dirSet', '出力先を {p} にしました', {p: path}), 'ok');
     if(then) then();
   });
 }
 
-async function doExport(){
-  if(S && !S.beat_saber_dir){ pickDir(doExport); return; }   // 出力先が未設定なら、選んでから出力する
-  const r = await api('export', {preset: P.active});
+async function doExport(o){
+  if(S && !S.beat_saber_dir){ pickDir(() => doExport(o)); return; }   // 出力先が未設定なら、選んでから出力する
+  const r = await api(o.api.write, o.body);
   if(!r.ok){ toast(exportErr(r.error), 'err'); return; }
   toast(tf('rec.exported', '{n}曲を書き込みました。ゲームを起動中なら PlaylistManager の「Refresh Playlists」を押すと読み直します。', {n: r.items}), 'ok');
-  reloadRec();   // 「前回の出力と同じ曲です」に変わる
-  warnStats();
+  o.done();   // 「前回の出力と同じ曲です」に変わる
 }
 
-async function doOneClick(){
-  const r = await api('export/oneclick', {preset: P.active});
+async function doOneClick(o){
+  const r = await api(o.api.oneclick, o.body);
   if(!r.ok){ toast(exportErr(r.error), 'err'); return; }
   toast(tf('rec.oneclickDone', '{app} を起動しました（{n}曲）。{app} の画面で入れ終わるまで、このアプリは閉じないでください。',
     {app: appName(r.app), n: r.items}), 'ok');
-  reloadRec();
-  warnStats();
+  o.done();
 }
 
 function appName(app){ return app === 'other' ? t('rec.theApp', 'アプリ') : app; }
@@ -1054,41 +993,47 @@ async function oneClickAll(ev){
   let r;
   try { r = await api('export/oneclick/all'); } finally { btn.disabled = false; }
   if(!r.ok){ toast(exportErr(r.error), 'err'); return; }
-  const bad = r.results.filter(x => !x.ok);
-  if(!bad.length) toast(tf('rec.ocAllDone', '{n}個のセットのプレイリストを {app} に渡しました。{app} の窓が全部閉じるまで、このアプリは閉じないでください。',
-    {n: r.results.length, app: appName(r.app)}), 'ok');
+  const bad = r.results.filter(x => !x.ok), m = r.results.filter(x => x.practice).length, n = r.results.length - m;   // m は課題曲リストの数
+  if(!bad.length) toast(m ? tf('pr.ocAllDone', '{n}個のセットと課題曲リスト {m}個のプレイリストを {app} に渡しました。{app} の窓が全部閉じるまで、このアプリは閉じないでください。',
+    {n, m, app: appName(r.app)}) : tf('rec.ocAllDone', '{n}個のセットのプレイリストを {app} に渡しました。{app} の窓が全部閉じるまで、このアプリは閉じないでください。',
+    {n, app: appName(r.app)}), 'ok');
   else toast(bad.map(x => x.name + ': ' + exportErr(x.error)).join(' / '), 'err');
-  reloadRec();
+  reload();
   if(!bad.length) warnStats(true);   // 1つでも失敗してエラーを出す時は出さない
 }
 
-async function doSaveFile(){
+async function doSaveFile(o){
   const n = window.pywebview ? await native() : null;   // exe 版はネイティブの「名前を付けて保存」
   if(n && n.save_playlist){
-    const r = await n.save_playlist(P.active);
-    if(r && r.ok){ toast(tf('rec.saved', '{p} に保存しました。', {p: r.path}), 'ok'); reloadRec(); warnStats(); }
+    const r = await n.save_playlist(o.id);
+    if(r && r.ok){ toast(tf('rec.saved', '{p} に保存しました。', {p: r.path}), 'ok'); o.done(); }
     else if(r && r.error !== 'cancelled') toast(exportErr(r.error), 'err');
     return;
   }
   // ブラウザで開いている時（開発中の確かめ）はダウンロードさせる
-  const r = await api('export/file', {preset: P.active});
+  const r = await api(o.api.file, o.body);
   if(!r.ok){ toast(exportErr(r.error), 'err'); return; }
   const url = URL.createObjectURL(new Blob([r.text], {type: 'application/json'}));
   const a = h('a', {href: url, download: r.filename});
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
   toast(tf('rec.downloaded', '{f} をダウンロードしました。', {f: r.filename}), 'ok');
-  reloadRec();
-  warnStats();
+  o.done();
 }
 
 async function exportAll(){
   if(S && !S.beat_saber_dir){ pickDir(exportAll); return; }
   const r = await api('export/all');
   if(!r.ok){ toast(exportErr(r.error), 'err'); return; }
-  const bad = r.results.filter(x => !x.ok);
-  if(!bad.length) toast(tf('rec.allDone', '{n}個のセットのプレイリストを書き込みました。', {n: r.results.length}), 'ok');
+  const bad = r.results.filter(x => !x.ok), m = r.results.filter(x => x.practice).length, n = r.results.length - m;
+  if(!bad.length) toast(m ? tf('pr.allDone', '{n}個のセットと課題曲リスト {m}個のプレイリストを書き込みました。', {n, m})
+    : tf('rec.allDone', '{n}個のセットのプレイリストを書き込みました。', {n}), 'ok');
   else toast(bad.map(x => x.name + ': ' + exportErr(x.error)).join(' / '), 'err');
-  reloadRec();
+  reload();
   if(!bad.length) warnStats(true);
 }
+
+// 課題曲リストの中身（practice.js）に貸す物: 枠・出力の欄・作り直しの口（ほかの作り直しと重ねない）・出力先を選ぶ画面・統計の警告（最後に遊んだ日は BeatLeader の
+// 挑戦の記録からも数えるので、開いているセットの取り先に依らず出す）
+const HOST = {frame, outRow, exportedAt, run: runRebuild, shown, repick, focusList, pickDir, warnStats: () => warnPrivate(() => {
+  CTX.status.statsPrivate = false; refresh.start(); })};

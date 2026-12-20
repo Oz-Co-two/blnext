@@ -1,7 +1,9 @@
 """web/icons/app.svg から exe のアイコン（web/icons/app.ico）とプレイリストの画像（web/icons/app.png）、その色違い
 （web/icons/covers/*.png）を作る。
 SVG の描画はヘッドレスの Edge、縮小と .ico への詰め込みは Pillow（開発用の .venv-build に入れる: pip install pillow）。
-アイコンの絵を変えた時だけ実行する: .venv-build/Scripts/python.exe tools/make_icons.py"""
+アイコンの絵を変えた時だけ実行する: .venv-build/Scripts/python.exe tools/make_icons.py
+色違いを足した時は、足した色だけを作る: .venv-build/Scripts/python.exe tools/make_icons.py <名前>…
+（今ある色の絵を作り直すと、中身が1バイトでも変わった時に、前に選んだ画像が「読み込んだ画像」の扱いになる＝serve.py の _cover_state）"""
 import os, subprocess, sys, tempfile
 from pathlib import Path
 
@@ -37,18 +39,24 @@ COVER_COLORS = {
     'orange': ('#f59e0b', '#b45309', '#fde68a'),
     'red':    ('#ef4444', '#991b1b', '#fecaca'),
     'slate':  ('#64748b', '#1e293b', '#e2e8f0'),
+    'sky':    ('#38d3ee', '#0e7490', '#e0fbff'),
+    'lime':   ('#a3d62f', '#4d7c0f', '#f2ffd1'),
+    'yellow': ('#fad02c', '#a87b00', '#fffbe0'),
+    'pink':   ('#ec4899', '#831843', '#fbcfe8'),
+    'brown':  ('#a9704a', '#4a2a16', '#f3dcc8'),
+    'black':  ('#4b4b55', '#0b0b0f', '#e4e4e7'),
 }
 COVER_SIZE = 256
 
 
-def make_covers(td):
+def make_covers(td, names=tuple(COVER_COLORS)):
     from PIL import Image
     src = (ICONS / 'app.svg').read_text(encoding='utf-8')
     out = ICONS / 'covers'
     out.mkdir(exist_ok=True)
-    for name, colors in COVER_COLORS.items():
+    for name in names:
         svg = src
-        for a, b in zip(APP_COLORS, colors):
+        for a, b in zip(APP_COLORS, COVER_COLORS[name]):
             assert a in svg, a
             svg = svg.replace(a, b)
         sp = Path(td) / (name + '.svg')
@@ -61,6 +69,10 @@ def make_covers(td):
 
 def main():
     from PIL import Image
+    if sys.argv[1:]:
+        with tempfile.TemporaryDirectory() as td:
+            make_covers(td, sys.argv[1:])
+        return
     svg = ICONS / 'app.svg'
     with tempfile.TemporaryDirectory() as td:
         big = Path(td) / 'app256.png'

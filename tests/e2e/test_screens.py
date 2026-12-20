@@ -3,9 +3,21 @@
 import pytest
 
 from conftest import OUT, SCREENS, WIDTHS, FakeRefresher, FakeUpdater, fake_players, fake_replays, many_improved, many_passed, since_export
+from fakebeatsaver import fake_beatsaver
+from fakesongs import first_songs, pause_at, press_play, put_songs
 from fakebs import fake_installs
+from fakerankwhy import ALL, fake_rank_why
+from practicedata import practice_files, practice_saver, song_list, unranked_list
 
 # 開いた後の状態（画面, 名前, 準備の JS / 関数）
+
+def press_add(a):
+    """「課題曲に入れる」を押す。隣の「自分のリプレイ」の答え（見えたら聞く）が届くと横に動くので、見える所に出して、届いてから押す"""
+    a.until("(()=>{const b=document.querySelector('.prAdd'); if(b) b.scrollIntoView({block:'center'}); return !!b && !document.querySelector('.rpTo[data-state=wait]');})()",
+            what='自分のリプレイの答え')
+    a.click_sel('.prAdd')
+
+
 STATES = [
     ('recommend', 'reason', lambda a: a.click_sel('.recList .recRow:not(.head) .songName', index=0)),
     ('recommend', 'sorted', lambda a: a.click_sel('.recRow.head .th', text='推定精度')),
@@ -22,6 +34,9 @@ STATES = [
     ('recommend', 'starRange', lambda a: (star_range(a), a.open('recommend'),
                                           a.until("!!document.querySelector('.condItem[data-key=star_min] .condHint')"))),
     ('recommend', 'bsdir', lambda a: (a.click_sel('button', text='変える'), a.until("!!document.querySelector('.bsItem, .bsList p')"))),
+    # 手元にある曲の音（player.js）: 画像の ▶ と、鳴らしている曲の操作の帯（長い曲名）・帯が出たまま小さな画面（▶ のある行）を開いて、下の知らせも出ている
+    ('recommend', 'player', lambda a: (put_songs(a, first_songs(a)), a.open('recommend'), press_play(a, '#main'), pause_at(a, 20))),
+    ('recommend', 'playerDialog', lambda a: (put_songs(a, first_songs(a)), practice_list(a), open_practice(a, 1), press_player_dialog(a))),
     ('similar', 'pick', lambda a: (a.click_sel('table.list tbody tr', index=0), a.until("document.querySelectorAll('.scrollBox tr').length>1"))),
     # セットが3つ（長い名前も）: おすすめのタブ・全部書き込むボタン、似ている人の画面（計算の設定が同じなのでタブは出ない）、
     # 設定のセットの部分、ホームの振り返りのタブ
@@ -38,6 +53,9 @@ STATES = [
     ('home', 'presets', lambda a: (a.serve._api_export({'preset': add_presets(a)}), a.open('home'))),
     # 抜かれた人が多い（25人。枠の中でスクロール）・抜いた人は9人。見出しの人数
     ('home', 'manyPassed', lambda a: a.open('home')),
+    # 「抜かれた人」の欄の、国内順位が下がった理由（長い名前・全部の文）: 一覧に人がいない時（「ありません」の代わり）といる時（一覧の上）
+    ('home', 'rankWhy', lambda a: (a.open('home'), a.until("document.querySelectorAll('.rankWhy > p').length===3"))),
+    ('home', 'rankWhyList', lambda a: (a.open('home'), a.until("!!document.querySelector('.rankWhy + ul.chg')"))),
     # 伸ばした曲が12曲（長い曲名・モード・印・前 → 今の精度など。枠は10曲が入る高さ）・抜かれた人も多い。狭い時は曲の PP を下の段に
     ('home', 'manyImproved', lambda a: a.open('home')),
     # 上と同じ曲・人で、伸ばした曲の列の幅を決めた（400px。残りを抜いた人・抜かれた人で分ける。狭い時は入る幅まで縮める・1列でも 400px）
@@ -76,11 +94,11 @@ STATES = [
     # プレイリストの画像を選ぶ小さな画面（まとめの欄の画像を押す。cover.js）。読み込んだ画像を使っている時（そのタイルにも印）と、
     # 設定画面の「画像を選ぶ…」から開いた時
     ('recommend', 'coverDialog', lambda a: (a.click_sel('.recSum .coverBtn'),
-                                            a.until("document.querySelectorAll('.coverDlg .coverTile').length===6"))),
+                                            a.until("document.querySelectorAll('.coverDlg .coverTile').length===12"))),
     ('recommend', 'coverCustom', lambda a: (custom_cover(a), a.open('recommend'), a.click_sel('.recSum .coverBtn'),
                                             a.until("!!document.querySelector('.coverDlg .coverCustom .coverTile.on')"))),
     ('settings', 'coverDialog', lambda a: (a.click_sel('.coverCtl .coverPick'),
-                                           a.until("document.querySelectorAll('.coverDlg .coverTile').length===6"))),
+                                           a.until("document.querySelectorAll('.coverDlg .coverTile').length===12"))),
     # 取得の途中の上の帯: BeatLeader と ScoreSaber を並べて取っている（2段）・BeatLeader だけ（1段）
     ('home', 'refreshBoth', lambda a: (a.click_sel('#refreshBtn'), a.until("document.querySelectorAll('#strip .refMeter.both .stripBar').length===2"))),
     ('home', 'refreshBl', lambda a: (a.click_sel('#refreshBtn'), a.until("document.getElementById('strip').innerText.includes('比較対象のスコア')"))),
@@ -147,7 +165,110 @@ STATES = [
                                         a.until("!!document.querySelector('.ssDlg .ssCurrent:not([hidden])')"))),
     ('home', 'ssWizardFetch', lambda a: (ss_resume(a), a.until("document.querySelectorAll('.ssDlg .refMeter.both .stripBar').length===2"))),
     ('home', 'ssWizardReady', lambda a: (ss_resume(a), a.until("document.querySelectorAll('.ssDlg .setupSet').length===3", timeout=20))),
+    # 課題曲リスト（practice.js）: 開いた所（伸びた・初クリアなどの印・毎回必ず入れる・今回は外した曲・手元に無い曲・長い名前と曲名。1曲を開いた）・
+    # 曲が無い時の案内・「課題曲に入れる」の送り先（もう入っているリスト・長い名前のリスト・新しいリスト）・移す／写す・作る・名前を変える・
+    # 画像を選ぶ（紫を選んである）・ほかのセットから入れる・アーカイブ（課題曲リストの分も）・タブのドラッグ
+    ('recommend', 'practice', lambda a: (practice_list(a), open_practice(a), a.click_sel('.prNow .recRow:not(.head) .songName', index=1))),
+    ('recommend', 'practiceEmpty', lambda a: (practice_list(a), open_practice(a, 1), a.until("!!document.querySelector('.prGuide')"))),
+    ('recommend', 'practiceAdd', lambda a: (practice_list(a), a.open('recommend'), a.click_sel('.recList .recRow:not(.head) .songName', index=0),
+                                            press_add(a), a.until("document.querySelectorAll('.prDest .prDests li').length===2"))),
+    ('recommend', 'practiceSend', lambda a: (practice_list(a), open_practice(a), a.click_sel('.prAll .prSend', index=0), a.until("!!document.querySelector('.prDest .prDests li')"))),
+    ('recommend', 'practiceNew', lambda a: (a.click_sel('.presetTab.prNew'), a.until("!!document.querySelector('.prNewDlg')"))),
+    ('recommend', 'practiceRename', lambda a: (practice_list(a), open_practice(a), a.click_sel('.prRename'), a.until("!!document.querySelector('.prRenameDlg')"))),
+    ('recommend', 'practiceCover', lambda a: (practice_list(a), a.serve._api_cover_preset({'list': a.practice[0], 'name': 'purple'}), open_practice(a), a.click_sel('.prSum .coverBtn'),
+                                              a.until("!!document.querySelector('.coverDlg .coverTile.on[data-cover=purple]')"))),
+    ('recommend', 'practiceSets', lambda a: (practice_list(a), open_practice(a), a.click_sel('.prFromSets'),
+                                             a.until("document.querySelectorAll('.prSetsDlg .prPickSong').length>5"))),
+    ('recommend', 'practiceArchive', lambda a: (practice_list(a), a.serve.PRACTICE.archive(a.practice[1]), open_practice(a), a.click_sel('.presetArc'),
+                                                a.until("document.querySelectorAll('.arDlg .prArchived .arItem').length===1"))),
+    ('recommend', 'practiceTabs', lambda a: (practice_list(a), add_presets(a), a.serve.PRACTICE.create('3つ目'), open_practice(a), a.until("document.querySelectorAll('.presetTab').length===8"))),
+    # 曲を集める（practicecollect.js）: ゲームのプレイリストの一覧（お気に入り・長い題名・下のフォルダ・blnext が書いた物・読めない物）・BeatSaver で調べている途中・
+    # お気に入りから選ぶ（1曲に印）・絞った結果（ランク・ランク外・入らない曲・もう入っている曲）・BeatSaver に聞けなかった時・探した結果。ランク外の曲のあるリスト（1曲ずつ開いた）
+    ('recommend', 'practiceImport', lambda a: (practice_files(a), practice_list(a), open_practice(a), a.click_sel('.prFromFile'),
+                                               a.until("document.querySelectorAll('.prFile').length===5 && !!document.querySelector('.prFile.fav')"))),
+    ('recommend', 'practiceImportFav', lambda a: (practice_files(a), practice_list(a), open_import(a, 'お気に入り'), a.until("!!document.querySelector('.prPut')"),
+                                                  a.click_sel('.prImpDlg .prPickSong', text='指定の無い'))),
+    ('recommend', 'practiceImportRun', lambda a: (practice_files(a), practice_list(a), open_import(a, 'ランク外の曲が多い'), a.until("!!document.querySelector('.prLook')"))),
+    ('recommend', 'practiceImportPick', lambda a: (practice_files(a), practice_list(a), open_import(a, 'ランク外の曲が多い'), a.until("!!document.querySelector('.prPut')"))),
+    ('recommend', 'practiceImportFail', lambda a: (practice_files(a), practice_list(a), open_import(a, 'ランク外の曲が多い'), a.until("!!document.querySelector('.prLeft')"))),
+    ('recommend', 'practiceFind', lambda a: (practice_list(a), open_practice(a), a.click_sel('.prFind'), a.until("!!document.querySelector('.prQuery')"),
+                                             a.js("document.querySelector('.prQuery').value='song'; true"), a.click_sel('.prGo'),
+                                             a.until("document.querySelectorAll('.prPickSong').length>10"))),
+    ('recommend', 'practiceUnranked', lambda a: (unranked_list(a), open_practice(a), [a.click_sel('.prNow .recRow:not(.head) .songName', index=i) for i in (0, 3)])),
+    # 難易度を決めない（曲だけの）リスト（初めの値。practice_list の物は難易度を決めるリスト）: 開いた所（★の幅・どの難易度の値か・1曲を開いた）・曲が無い時・
+    # ほかのセットから・取り込む・探す・「課題曲に入れる」・難易度を決めるリストに変えて「難易度なし」の曲が出ている所
+    ('recommend', 'songs', lambda a: (song_list(a), open_practice(a), a.click_sel('.prNow .recRow:not(.head) .songName', index=0))),
+    ('recommend', 'songsEmpty', lambda a: (a.serve.PRACTICE.create('空のリスト'), open_practice(a), a.until("!!document.querySelector('.prGuide')"))),
+    ('recommend', 'songsSets', lambda a: (song_list(a), open_practice(a), a.click_sel('.prFromSets'), a.until("document.querySelectorAll('.prSetsDlg .prPickSong').length>5"))),
+    ('recommend', 'practiceImportSongs', lambda a: (practice_files(a), song_list(a), open_import(a, 'ランク外の曲が多い'), a.until("!!document.querySelector('.prPut')"))),
+    ('recommend', 'songsFind', lambda a: (song_list(a), open_practice(a), a.click_sel('.prFind'), a.until("!!document.querySelector('.prQuery')"),
+                                          a.js("document.querySelector('.prQuery').value='song'; true"), a.click_sel('.prGo'),
+                                          a.until("document.querySelectorAll('.prPickSong').length>10"))),
+    ('recommend', 'songsAdd', lambda a: (song_list(a), practice_list(a), a.open('recommend'), a.click_sel('.recList .recRow:not(.head) .songName', index=0),
+                                         press_add(a), a.until("document.querySelectorAll('.prDest .prDests li').length===3"))),
+    ('recommend', 'songsNoDiff', lambda a: (a.serve.PRACTICE.save(song_list(a), {'diffs': 'one'}), open_practice(a), a.until("!!document.querySelector('.prNoDiff')"))),
+    ('home', 'practiceAdd', lambda a: (a.click_sel('ul.chg li.chgImp .song', index=0), press_add(a), a.until("!!document.querySelector('.prDest')"))),
 ]
+
+
+def practice_list(a):
+    """課題曲リストを2つ作る（1つ目に曲がいろいろ・2つ目は長い名前で空）。番号は a.practice。1つ目は、1回目の取得のころに作ったことにして、その後に
+    伸ばした曲・初めてクリアした曲の印を出す。毎回必ず入れる曲・今回は外した曲・手元の譜面に無い曲（第2段階のランク外の曲と同じ形）も入れ、一度出力してある"""
+    import json, time
+    s, p = a.serve, a.serve.PRACTICE
+    t0 = int(time.time()) - 5 * 86400
+    a.practice = [p.create('練習したい曲', t0), p.create('とても長い名前の課題曲リストのテスト_ABCDEFGH', t0)]
+    lid = a.practice[0]
+    st = s.STORE
+    improved = [r['leaderboard_id'] for r in st.q('SELECT leaderboard_id FROM score_history WHERE timeset>? ORDER BY timeset', (t0,))]
+    others = ['LB003', 'LB005'] + [c['leaderboard_id'] for c in s._api_recommend({})['items']]   # 長い曲名・HTML のタグに見える曲名
+    for x in a.practice:
+        p.save(x, {'diffs': 'one'}, t0)
+    p.save(lid, {'title': 'ゲームの中のとても長い名前_ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'size': 8, 'pick': 'mix'}, t0)
+    p.add(lid, [('bl', x) for x in improved + others], now=t0)
+    with st.tx():
+        st.conn.execute("INSERT INTO practice_songs(list_id, hash, mode, difficulty, song_name, mapper) VALUES(?,?,'Standard','Expert','手元に無い曲','Mapper')", (lid, 'ab' * 20))
+    songs = p.state(lid)['songs']
+    num = {x['id']: x['song'] for x in songs}
+    for x in improved + ['LB003']:
+        p.always(lid, num[x], True, t0)
+    p.skip(lid, next(x['song'] for x in p.state(lid)['items'] if x['why'] != 'always'), t0)
+    row, _, rec = p.export(lid)
+    p.record(lid, rec, 'write', 'x.bplist', t0)
+    p.skip(lid, next(x['song'] for x in p.state(lid)['items'] if x['why'] != 'always'), t0)
+    d = json.loads(st.q1('SELECT payload FROM practice_current WHERE list_id=?', (lid,))['payload'])
+    for x in d['items']:   # 作った時の自己ベスト: 伸ばした曲は今より 1.23% 低い・初めてクリアした曲は無し（その時の DB はもう無いので書き換える）
+        if x['song'] == num[improved[0]]:
+            x['best'] = {'bl': [x['best']['bl'][0] - 0.0123, t0 - 1]}
+        elif x['song'] in [num[i] for i in improved[1:]]:
+            x['best'] = {}
+    with st.tx():
+        st.conn.execute('UPDATE practice_current SET payload=? WHERE list_id=?', (json.dumps(d), lid))
+    return lid
+
+
+def open_import(a, title):
+    """課題曲リストの「ゲームのプレイリストから…」を開いて、題名のプレイリストを選ぶ"""
+    open_practice(a)
+    a.click_sel('.prFromFile')
+    a.until("!!document.querySelector('.prFile')")
+    a.click_sel('.prFile', text=title)
+
+
+def open_practice(a, i=0):
+    """プレイリストの画面で i 番目の課題曲リストのタブを開く"""
+    a.open('recommend')
+    a.click_sel('.practiceTabs .presetTab:not(.add)', index=i)
+    a.until("!!document.querySelector('.prCond') && document.querySelectorAll('.practiceTabs .presetTab')[%d].classList.contains('on')" % i, what='課題曲リスト')
+
+
+def press_player_dialog(a):
+    """空の課題曲リストで「ほかのセットから入れる…」の小さな画面を開き、その中の曲を鳴らして、下の知らせも出す"""
+    a.click_sel('.prFromSets')
+    a.until("document.querySelectorAll('.prSetsDlg .playBtn').length>1")
+    press_play(a, '.prSetsDlg')
+    a.js("import('/js/main.js').then(m=>{m.toast('toast', 'err'); return 1;})")
+    pause_at(a, 20)
 
 
 def lang_pack(a):
@@ -256,16 +377,25 @@ def setup_stats(a):
 
 def many_fakes(serve, screen, state, monkeypatch):
     """ホームの「前回からの変化」の人・曲を多くする状態"""
-    if state in ('manyPassed', 'manyImproved', 'chgWidth') or (screen, state) == ('home', 'replays'):
+    if state in ('manyPassed', 'manyImproved', 'chgWidth', 'rankWhyList') or (screen, state) == ('home', 'replays'):
         many_passed(serve, monkeypatch)
     if state in ('manyImproved', 'chgWidth') or (screen, state) == ('home', 'replays'):
         many_improved(serve, monkeypatch)
+    if state in ('rankWhy', 'rankWhyList'):
+        fake_rank_why(serve, monkeypatch, **ALL)
 
 
 def setup_fakes(serve, state, monkeypatch):
     """初回の準備・更新の状態で使う、BeatLeader の検索・取得・更新のふり"""
-    if state == 'replays':
+    if state in ('replays', 'practiceUnranked'):
         fake_replays(serve, monkeypatch)
+    if state.startswith('practiceImport'):
+        f = fake_beatsaver(serve, monkeypatch, practice_saver())
+        if state == 'practiceImportRun':   # 調べるのが長くかかるふり（撮って確かめる間は終わらない。最後は失敗＝次のテストの DB に答えを残さない）
+            import time
+            f.hook, f.fails = (lambda: time.sleep(4)), [404]
+        if state == 'practiceImportFail':
+            f.fails = ['offline'] * 3
     if state in ('allButtons', 'rebuildingAll'):   # ワンクリックを受けるアプリがあるふり（聞くだけ。渡さない）
         monkeypatch.setattr(serve.oneclick, 'handler_app', lambda: 'BSManager')
     if state == 'rebuildingAll':   # 全部のセットの作り直しが長くかかるふり（撮って確かめる間は終わらない）
@@ -447,12 +577,16 @@ def test_screen_large_text(ui, screen, width, zoom):
     check(ui, f'{screen}_x145_{width}')
 
 
-LARGE_STATES = ('settings-mapsCard', 'settings-langPack', 'recommend-fewSimilar', 'recommend-reason', 'recommend-manual', 'recommend-openAll','recommend-tried', 'recommend-pending', 'recommend-starRange', 'recommend-presets', 'recommend-addPreset', 'recommend-archiveDialog', 'recommend-bsdir', 'similar-pick', 'similar-groups', 'settings-presets',
-                'home-presets', 'home-manyPassed', 'home-manyImproved', 'home-replays', 'recommend-replays', 'similar-replays', 'home-chgWidth', 'home-sinceExport', 'home-avatar', 'recommend-tabDrag', 'recommend-diffSets', 'recommend-custom', 'recommend-diffDialog', 'settings-diffSets',
+LARGE_STATES = ('recommend-songs', 'recommend-songsEmpty', 'recommend-songsSets', 'recommend-practiceImportSongs', 'recommend-songsFind', 'recommend-songsAdd', 'recommend-songsNoDiff',
+                'recommend-practiceImport', 'recommend-practiceImportFav', 'recommend-practiceImportRun', 'recommend-practiceImportPick', 'recommend-practiceImportFail', 'recommend-practiceFind',
+                'recommend-practiceUnranked', 'recommend-practice', 'recommend-practiceEmpty', 'recommend-practiceAdd', 'recommend-practiceSend', 'recommend-practiceRename', 'recommend-practiceCover', 'recommend-practiceSets',
+                'recommend-practiceArchive', 'recommend-practiceTabs', 'settings-mapsCard', 'settings-langPack', 'recommend-fewSimilar', 'recommend-reason', 'recommend-manual', 'recommend-openAll','recommend-tried', 'recommend-pending', 'recommend-starRange', 'recommend-presets', 'recommend-addPreset', 'recommend-archiveDialog', 'recommend-bsdir', 'similar-pick', 'similar-groups', 'settings-presets',
+                'home-presets', 'home-manyPassed', 'home-rankWhy', 'home-rankWhyList', 'home-manyImproved', 'home-replays', 'recommend-replays', 'similar-replays', 'home-chgWidth', 'home-sinceExport', 'home-avatar', 'recommend-tabDrag', 'recommend-diffSets', 'recommend-custom', 'recommend-diffDialog', 'settings-diffSets',
                 'recommend-rebuildDialog', 'recommend-allButtons', 'recommend-rebuildingAll', 'recommend-coverCustom', 'settings-coverDialog', 'home-setupPlayer', 'home-setupFetch', 'home-setupReady', 'home-setupStats', 'home-statsPrivate', 'home-statsDialog', 'recommend-statsWarn',
                 'settings-updatePrompt', 'settings-reportDialog', 'recommend-ssSet', 'recommend-ssReason', 'recommend-ssNoPlayer',
                 'recommend-addPresetSs', 'recommend-diffDialogSs', 'settings-ssPlayer', 'settings-ssSet', 'similar-ssSet', 'home-ssHome',
-                'home-ssNoData', 'home-ssIcons', 'home-ssAsk', 'home-ssWizard', 'settings-ssWizard', 'home-ssWizardFetch', 'home-ssWizardReady', 'home-refreshBoth')
+                'home-ssNoData', 'home-ssIcons', 'home-ssAsk', 'home-ssWizard', 'settings-ssWizard', 'home-ssWizardFetch', 'home-ssWizardReady', 'home-refreshBoth',
+                'recommend-player', 'recommend-playerDialog')
 
 
 @pytest.mark.parametrize('screen,state,prep', [s for s in STATES if f'{s[0]}-{s[1]}' in LARGE_STATES],
