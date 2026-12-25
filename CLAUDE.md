@@ -97,7 +97,6 @@ BeatLeader の国内順位を上げるため、「次のプレイ日にやると
 - `web/js/screens/guide.js` — 使い方の画面。画像は `web/guide/`。
   - 決まり: 文中のボタン・項目の名前は実際の画面の文言と同じにする（画面の文言を変えたら、ここ・`はじめにお読みください.txt`・README を日英とも直す）。
   - 決まり: 見た目を変えたら `tools/make_guide_images.py` で日英の画像（`web/guide/`・`en/`）を撮り直す（`bl-public-history.png` は手で撮った物）。
-  - メモにある事: 道具が止まる時・ScoreSaber の画像の撮り方・BeatLeader の設定の画像・`web/guide` は `PUBLIC_DIRS`。
 - `web/js/scale.js` — 文字の大きさ（設定の `ui_scale`・上の帯のスライダー）。画面全体を CSS `zoom` で拡大する。
   - 決まり: 狭い時のレイアウトは `@container main`・`@container topbar` で書き、`@media` は使わない（ウィンドウの幅を見るので拡大に合わない）。
 - `web/css/base.css` — テーマの色は `:root` の `--accent`・`--on-accent`・`--accent-text`・`--accent-soft` だけで決める。
@@ -119,7 +118,6 @@ BeatLeader の国内順位を上げるため、「次のプレイ日にやると
   - 決まり: 項目を足したら `SPEC`（初期値・種類・範囲）、セットごとなら `PRESET_KEYS`、設定画面（`web/js/screens/settings.js` の `COMMON_GROUPS`/`PRESET_GROUPS`・`LABELS`・`DESCS`）にも足す。`DESCS` の数値の項目は大きく・小さくした時を書く（画面のテストが確かめる）。
   - 決まり: 項目をなくす時は `REMOVED_KEYS` に足し（知らないキーは残す決まりなので、足さないと残り続ける）、e2e の `CHANGED_KEYS`・visual の `RESET_KEYS` からも消す（無いキーを戻すと `bad-request`）。
   - 決まり: 隠すだけの項目は `REMOVED_KEYS` に足さない（利用者の値を消さない）。`COMMON_GROUPS` から外し、`SPEC` は残す。
-  - メモにある事: 範囲外・壊れた値・隠した項目（訳・戻す時）・画面の状態を覚える項目（`active_preset`・`home_source`）。
 - 設定のセット（`Settings.view`・`PresetView`・画面は `web/js/presets.js`）— リストの条件・計算の数値・プレイリスト名・ファイル名・画像をセットごとに持つ（`PRESET_KEYS`・設定ファイルの `presets`）。
   - 決まり: 推定・組み立て・出力には `Settings.view(セットのid)` を渡す（id なしの `Settings.values()` は開いているセット＝`active_preset` の値）。
   - 決まり: 画面からはセットの id だけを受け取る（API の本体の `preset`）。消したセットの id は使い回さない（`preset_seq`）。
@@ -163,7 +161,6 @@ BeatLeader の国内順位を上げるため、「次のプレイ日にやると
 - `core/fetch/song_details.py`（`refresh._update_maps`）— 全曲データ（kinsi55 の `songDetails2_v3.gz`）の★を手元と比べ、変わった時だけ `/maps` を取る。
   - 決まり: 全曲データを `/maps` の代わりにしない（PP の計算に要るレーティング・`leaderboard_id` などが無い。初回は必ず `/maps`）。
   - 決まり: 違いは「前に取り直した時と同じ違いか」（`signature`・`meta.maps_diff_sig`）で比べる（違いはいつも 0 にならない）。
-  - メモにある事: リウェイト（`REWEIGHT_*`）・取り直す間隔・`maps/refetch` の警告・`fetch_song_details` は使っていない。
 - 比較対象の選び方（`model.pick_pool`・`refresh._fetch_pool`）— `pool_above`・`pool_below` の範囲から `ranked_play_count` の多い順に `pool_max` 人を選ぶ。
   - 決まり: 取得の `_fetch_pool` と推定の `model.build` で同じ `model.pick_pool` を使う。
   - 決まり: `ranked_play_count` が `min_scores`（全部のセットの一番小さい値）より少ない人の accgraph は取らない（余裕は持たせない・分からない（None）人は取る）。
@@ -194,17 +191,15 @@ BeatLeader の国内順位を上げるため、「次のプレイ日にやると
   - 決まり: 自分の曲線を★で読む所を足したら `eff_stars` を通す。★の範囲の条件・PP は素の★のまま、比較対象の人は換算しない。
   - 決まり: 精度の上限は同じモードの曲だけで求める（★を換算して全モードをまとめない）。
   - 決まり: 確からしさの下限（`recommend.CONF_FLOOR`）は似ている人が足りない人（`Model.few_similar`）だけに、守り（`AccCeiling.overall`・`assemble` の `starTop`）と組で効かせる（下限だけだと易しい曲が入る）。
-  - メモにある事: 似ている人が足りない人・全部 NA の人・精度の上限（`acc_cap_margin`・窓を広げる）。
 - `core/estimate/recommend.py`（`estimate`）— 曲ごとの推定精度・PP・総PPの増加量（`Gain`）・確からしさ・推定の幅（`AccDist`・`expected_gain`）。
-  - 決まり: R4（`R4_PB_WEIGHT`）は直しの一番最後（精度の上限・clip の前）に置き、設定にはしない。
+  - 決まり: R4 か R6（`OLD_PB_*`）の片方を直しの最後（精度の上限・clip の前）に置く。設定にしない。
   - 決まり: 推定の幅は精度の差でなくミスの割合の比 z で持つ。上限で切る前の推定を中心にし、上限より上は上限で取れたとみなす（`expected_gain` の `cap`）。
   - 決まり: 並び順の値・`nogain`・上がる国内順位は期待値の `gain`（`p_up` × `gain_up`）から求める。
   - 決まり: 自分の結果がある曲の確からしさは 1 のまま（伸び悩みだけ半分。似ている人の数で下げない）。
   - 決まり: 同じ譜面で何度も PP を求める所は `ppcalc.pp_func_of_row` を使う。
-  - 決まり: 印（`flags`）の画面の文は `recommend.js` の `FLAGS`。その文の数は `CLEAR_DAY_*`・`R4_PB_WEIGHT` と同じにする（変える時は両方）。
+  - 決まり: 印（`flags`）の画面の文は `recommend.js` の `FLAGS`。文の数は `CLEAR_DAY_*`・`R4_PB_WEIGHT`・`OLD_PB_*` と同じ。
   - 決まり: 曲の項目を足したら serve.py の `_ITEM_KEYS` に足す（足さないと画面に届かない）。保存したリストだけに持つ物（内訳 `parts`）は `_KEEP_KEYS`。
   - 決まり: 古い版で作った保存したリストの曲は `parts`・`gain_up` が無いことがあるので、読む側で扱う（保存したリストは作った時のまま）。
-  - メモにある事: 推定の直し R1〜R5（印・内訳 `parts`）・仕様書の式から足した物・まとめ・出力の記録の reason に残す値。
 - `core/estimate/clear.py` — クリアできるか（★の範囲より上の下げ・その日のうちにクリアできる見込み `clear_factor`・挑戦枠 `clear.beyond`・`map_range`）。
   - 決まり: クリアの見込みは並び順の値に掛け、曲の増える総PP の表示には掛けない。
   - 決まり: 挑戦枠（`challenge_max`）は固定も数えるが、固定は必ず入れる。
@@ -214,7 +209,6 @@ BeatLeader の国内順位を上げるため、「次のプレイ日にやると
 - `core/estimate/ppcalc.py` — BeatLeader の PP の計算式（PPv4.1）の移植。照合は `tools/verify_pp.py`。
   - 決まり: 式は wiki の `ppv41-formula.js` と `BeatLeader/RatingAPI` で探す。beatleader-server の `rebalanced-pp` ブランチは更新されないので見ない（モディファイアの扱いはその `ReplayUtils` のまま合っている）。
   - 決まり: 上流の調整が来たら、定数と表を合わせて `UPSTREAM_COMMIT` を変え、`tools/verify_pp.py` で照合する。変えると次の取得で譜面・自分・比較対象を全部取り直す。
-  - メモにある事: PPv4.1 で変わった物・確かめた結果・リウェイトと式のずれの知らせ・作り物の PP（`pp_scale`）。
 
 ### 組み立てとおすすめの画面
 → 詳しくは `docs/開発メモ/組み立てとおすすめの画面.md`
@@ -273,7 +267,8 @@ BeatLeader の国内順位を上げるため、「次のプレイ日にやると
   - 決まり: 初クリア（`firstClear`）は「伸びた」と分けて数え、推定との差も分ける。
   - 決まり: 寄与・総PP の求め方（`fixer`・`pp_at`・`total`・`gain`）はここで決め、ホームと `tools/play_report.py` で共通に使う（曲の PP も `fixer` で今の式に）。
   - 決まり: 「前回のプレイリストの結果」の総PP は「最後に伸ばした日の分」と「出力から」の 2 つを出す（利用者と決めた）。
-- `core/views.py` — ホームに出す内容（「前回からの変化」`_changes`・伸ばした曲 `_improved_since`・プレイリストの曲の印 `_in_lists`・「前回の出力から」`_at_export`）。
+- `core/views.py` — ホームに出す内容（「前回からの変化」`_changes`・伸ばした曲 `_improved_since`・プレイリストの曲の印 `_in_lists`・「前回の出力から」`_at_export`・抜いた／抜かれた人 `_people`）。
+  - 決まり: 抜いた／抜かれた人と理由の数は、足すとカードの差にする。
   - 決まり: 伸ばした曲にはリストの外の曲と初クリアも出す。初クリアはプレイが比べる回より後（`timeset > t`）の物だけ。NF も自己ベストに数える（`review.py` とそろえる）。
   - 決まり: プレイリストの曲の印は、プレイの時点の各セットの一番新しい出力で決め、アーカイブ・消したセットの出力も数える。
   - 決まり: FC・ミス・モディファイアは、`scores.timeset` が伸ばした時と同じ時だけ出す。
@@ -285,7 +280,7 @@ BeatLeader の国内順位を上げるため、「次のプレイ日にやると
   - 決まり: 他社のロゴは配る物・リポジトリに入れず、アプリが取ってためる（`core/fetch/site_icon.py`）。
 
 ### 更新と配布
-→ 詳しくは `docs/開発メモ/更新と配布.md`（配布の手順の細かい事も）
+→ 詳しくは `docs/開発メモ/更新と配布.md`
 
 - `core/app_update.py`・`web/js/update.js` — 最新リリースの `update.json` を読み、zip を照合・展開して、新しい版の exe（`--apply-update`）に `REPLACE_ITEMS` だけ差し替えさせる。
   - 決まり: 版をまたぐ約束＝`REPO` の場所・`update.json` の形式・`--apply-update` の引数・zip の最上位 `blnext/`・`EXE_NAME` を変えない（旧版が新しい版の exe を呼ぶ）。
@@ -297,22 +292,23 @@ BeatLeader の国内順位を上げるため、「次のプレイ日にやると
 - 版と更新履歴（定義元は `web/js/version.js` の `APP_VERSION`。Python 側は `core/version.py` が読む）。
   - 決まり: 版は公開したらすぐ次の番号に上げ、その番号で開発する（`web/js/version.js` を上げ、`CHANGELOG.md`・`CHANGELOG.en.md` の先頭に空の「## 次の版」の見出しを足す）。
   - 決まり: `version.js` の `APP_VERSION = '…'` の行の形を変えない（旧版も更新の zip の版をこの形で読む）。
-  - 決まり: 利用者に関係する改修をしたら、その時に「## 次の版」の下に日英で 1 行ずつ足す（空・英語の抜けは `make_release.py` が止める。普段のテストは通る）。
-- 配布の手順 — 版と更新履歴 → テスト → `build_and_deploy` → master にコミットして `origin` へ push →（GitHub への公開を頼まれた時だけ）`run_tests.py release` →
+  - 決まり: 利用者に関係する改修をしたら、その時に「## 次の版」の下に日英で 1 行ずつ足す（空・英語の抜けは `make_release.py` が止める）。
+- 配布の手順 — 部品と Python の版の見直し → 版と更新履歴 → テスト → `build_and_deploy` → master にコミットして `origin` へ push →（GitHub への公開を頼まれた時だけ）`run_tests.py release` →
   `make_release` → `git fetch github` → `make_public` → `github` と `origin` へ push → `gh release create`（zip と update.json を添付）→ `verify_release_update`。
+  - 決まり: 公開の準備は、版の見直し（新しい版と既知の弱点を調べ、上げる物を利用者と決めて入れる）から始める。
   - 決まり: GitHub への push・リリース作成は、利用者の明示の指示を得てから行う。
-- `tools/make_public.py` — master から `notes/`・`CLAUDE.local.md` を外した公開版を、手元の `public` ブランチ（版ごとに 1 コミット）とタグに作る（公開の検査もする・push しない）。
+- `tools/make_public.py` — master から `notes/`・`CLAUDE.local.md` を外した公開版を、手元の `public` ブランチとタグに作る（公開の検査もする・push しない）。
   - 決まり: push の前に master を直したら、もう一度流して同じ版を作り直す（push の後は版を上げる）。
   - 決まり: コードのコメント・テストの説明にも、作者の曲名・プレイの数字・notes/ の場所を書かない（作者の調べ「題名」と書く）。
   - 決まり: 公開の検査で探す値そのもの（ユーザー名・PC の名前・NAS の場所・メール・名字など）を、道具・許す一覧・テスト・文書に書かない（値は動かした時に PC から読む。PC から読めない言葉は git の管理外の `tools/public_words.local.txt` へ）。
   - 決まり: 許す一覧 `tools/public_allow.json` に入れるのは、中身を読んで公開して困らないと言い切れる形の当たりだけ・理由つき（迷う物は入れずに利用者に聞く）。
   - 決まり: 既に公開した物に当たりが出たら、直す前に利用者に知らせる（過去の公開は書き換えない）。
-  - コマンド: `.venv-build/Scripts/python.exe -X utf8 tools/make_public.py --check`（作らずにコミット済みの master を検査）・`--worktree`（作業中のファイル。いつもの単体テストも流す）。
-  - メモにある事: 公開の検査で探す物・見ない物と「公開の前の確認」（手で見る物）。
+  - コマンド: `.venv-build/Scripts/python.exe -X utf8 tools/make_public.py --check`（コミット済みの master を検査）・`--worktree`（作業中のファイル）。
+  - メモにある事: 検査で探す物・見ない物と「公開の前の確認」。
 - exe の隣に写す文書（`はじめにお読みください.txt`・`LICENSE`・`THIRD_PARTY_NOTICES.txt`）— spec がビルドの最後に写す。
   - 決まり: 足す時は `REPLACE_ITEMS` にも足す。部品の版を上げたら `THIRD_PARTY_NOTICES.txt` の版も直す。
-- `tests/release/` — 公開の直前だけの特別なテスト（アプリの中の更新の失敗の時の分岐）。普段の全部のテストには入らない（`run_tests.py` の `ON_DEMAND`）。
-  - 決まり: 公開の手順の最初に流し、1 件でも落ちたら公開しないで直す。
+- `tests/release/` — 公開の直前だけの特別なテスト（アプリの中の更新の失敗の時の分岐）。普段のテストには入らない（`run_tests.py` の `ON_DEMAND`）。
+  - 決まり: 落ちたら公開しないで直す。
   - 決まり: 更新の処理を変えたら、ここにもテストを足す。
 
 ### 開発の道具
@@ -330,7 +326,7 @@ BeatLeader の国内順位を上げるため、「次のプレイ日にやると
   - コマンド: `.venv-build/Scripts/python.exe -X utf8 tools/refresh_cli.py --data <作業用フォルダ> --player <ID>`（`--ss-player <ID>` で ScoreSaber も）
 
 ### ScoreSaber 対応
-→ 詳しくは `docs/開発メモ/` の各ファイルの「ScoreSaber」の項目（一番下）
+→ 詳しくは `docs/開発メモ/` の各ファイルの下の方の「ScoreSaber」「BL＋SS のセット」の節
 
 - `core/fetch/scoresaber.py`（API・`SSClient`）・`core/fetch/ss_refresh.py`（取得）・`core/estimate/sspp.py`（PP の式。照合は `tools/verify_ss_pp.py`）・`sscurve.py`（曲線の表。`tools/make_ss_curve.py` で作る）。
   - 決まり: 見る枠は PPv3（`scoresaber.REALM`）だけ。API に `realmId` を必ず渡し（`my_score` だけ枠 1）、枠の違う行と全曲データの SS の★は使わない。前の枠の PP・順位（`meta.realm_at` より前）と比べない。
@@ -341,7 +337,11 @@ BeatLeader の国内順位を上げるため、「次のプレイ日にやると
   - 決まり: PP の式は DB の取り先で選ぶ（`store.source`・`sources.source_of_conn`）。BeatLeader にしか無いデータを使う直しは「無ければ何もしない」形を保つ。
   - 決まり: 書き出す名前の印は `sources.game_title` だけで付け（画面の名前も同じ物）、BeatLeader にしか無いデータを使う設定の項目を足したら `presets.js` の `SS_HIDDEN` にも足す。
   - 決まり: BL/SS の印・ホームの切り替え・`brand` の取り先の名前・SS のリプレイは ScoreSaber を使う時だけ出す（BeatLeader だけの人の画面を変えない）。
-  - 決まり: ホームは `views.home(store, settings)` の形のまま、取り先を `store.source` で決める。「前回のプレイリストの結果」はその表示の取り先のセットの出力だけ。
+  - 決まり: ホームは `views.home(store, settings)` の形のまま、取り先を `store.source` で決める。「前回のプレイリストの結果」はその表示の取り先のセット（と BL＋SS のセット）の出力だけ。
+- BL＋SS のセット（設定 `source` の `both`・`core/estimate/both.py`）— 両方でランクの譜面だけから、両方の総PP が増える曲を選ぶ。推定は BeatLeader の物で、PP だけ両方の式（曲の `ss`）。
+  - 決まり: `both` はセットの取り先だけ（`sources.SET_SOURCES`。DB の `SOURCES` に入れない）。置く DB は `sources.db_of`・出力を記録する DB は `dbs_of`・画面が譜面の ID と送る取り先は `mapSource` で決める。
+  - 決まり: 推定の並びは BeatLeader のセットと共有するので書き換えない（写して足す）。
+  - 決まり: BL＋SS のセットが先に曲を選ぶ（BL・SS のセットが避ける・作り直す順も先）。
 
 ## 約束事
 

@@ -21,6 +21,8 @@ MAX_FILES = 1000                     # 1つの曲のフォルダの中で見る�
 MAX_TABLE = 64 * 1024 * 1024         # SongCore の表・覚えた物のファイルの大きさ
 MAX_INFO = 4 * 1024 * 1024           # Info.dat の大きさ（ふつうは数 KB）
 MAX_LEVEL = 256 * 1024 * 1024        # 難易度のファイル1つの大きさ（hash の計算で読む）
+MAX_LEVELS = 500                     # Info.dat に書かれた難易度のファイルの数（ふつうは多くても数十。同じ名前を何万回も書いた曲で計算が終わらなくなるのを防ぐ）
+MAX_HASHED = 2 * 1024 * 1024 * 1024  # 1つの曲の hash の計算で読む大きさの合計
 MAX_AUDIO = 256 * 1024 * 1024        # 音のファイルの大きさ（ふつうは数 MB。長い .wav でも足りる）
 AUDIO_EXTS = ('.egg', '.ogg', '.wav')
 FRESH = 5                            # 秒。できたばかりのフォルダは、まだ書いている途中かもしれないので次の時に調べる
@@ -114,18 +116,20 @@ def _level_files(info):
 
 def folder_hash(folder):
     """曲のフォルダ → hash（BeatSaver・SongCore と同じ: Info.dat の中身の後ろに難易度のファイルをつないだ SHA-1。無いファイルは飛ばす）。
-    Info.dat が無い・読めなければ None"""
+    Info.dat が無い・読めない・難易度のファイルが多すぎる・大きすぎる時は None"""
     files = _files(folder)
     raw, info = _info(files)
-    if info is None:
+    names = _level_files(info) if info is not None else []
+    if info is None or len(names) > MAX_LEVELS:
         return None
-    sha = hashlib.sha1(raw)
-    for name in _level_files(info):
+    sha, total = hashlib.sha1(raw), 0
+    for name in names:
         path = _pick(files, name)
         if not path:
             continue
         data = _read(path, MAX_LEVEL)
-        if data is None:
+        total += len(data or b'')
+        if data is None or total > MAX_HASHED:
             return None
         sha.update(data)
     return sha.hexdigest()

@@ -1,6 +1,6 @@
 # BeatLeader の応答をそろえる処理（core/fetch/beatleader.py）: 想定外の値・欠けた項目は読み飛ばしてアプリを止めない
 import pytest
-from core.fetch import beatleader as bl
+from core.fetch import beatleader as bl, scoresaber as ss
 from core.fetch.http import BLClient
 from fakebl import FakeBL
 
@@ -24,6 +24,13 @@ def test_numbers():
 def test_int_of_infinity_is_none():
     # 無限大（"Infinity"・1e400）は値なし。1行の変な値で取得全体を止めない
     assert bl._i('Infinity') is None
+
+
+@pytest.mark.parametrize('m', [bl, ss])
+def test_values_that_the_database_refuses(m):
+    # SQLite に入らない大きさの整数は値なし・対になっていないサロゲート（"\ud83d" だけの字）は「?」に。ふつうの字（絵文字も）はそのまま
+    assert [m._i(v) for v in (2 ** 62, -2 ** 63, 1e30, -1e30, '9e18', '1e19')] == [2 ** 62, -2 ** 63, None, None, 9 * 10 ** 18, None]
+    assert [m._s(v) for v in ('abc\ud83d', '\udc00x', '日本語 \U0001f600', None, 5)] == ['abc?', '?x', '日本語 \U0001f600', '', '5']
 
 
 def test_modifier_json():

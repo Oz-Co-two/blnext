@@ -95,6 +95,9 @@ def test_estimate_on_scoresaber_data(tmp_path):
         assert c['clear'] is None and c['tried'] is None
     played = [c for c in est if c['kind'] == 'played']
     assert len(played) == 20 and all(c['p_up'] is not None for c in played)
+    # 1日だけクリアした昔の自己ベストの直し（R6）も、挑戦の記録が無いので付かない（自己ベストはどれも 60 日以上前。R4 はそのまま付く）
+    assert all(model.built_at - c['best_time'] > 60 * 86400 and 'old' not in c['flags'] and 'r6' not in c['parts'] and 'r4' in c['parts']
+               for c in played)
     assert any(c['gain'] > 0 for c in est)
 
 

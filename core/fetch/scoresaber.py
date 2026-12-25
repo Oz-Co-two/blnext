@@ -107,13 +107,15 @@ def _f(v):
 
 def _i(v):
     try:
-        return int(float(v))
+        n = int(float(v))
     except (TypeError, ValueError, OverflowError):
         return None
+    return n if -2 ** 63 <= n < 2 ** 63 else None   # DB（SQLite）の整数に入らない大きさも値なし
 
 
 def _s(v):
-    return v if isinstance(v, str) else ('' if v is None else str(v))
+    s = v if isinstance(v, str) else ('' if v is None else str(v))
+    return s.encode('utf-8', 'replace').decode('utf-8')   # 対になっていないサロゲート（JSON の "\ud83d" だけの字）は DB に保存できず、取得全体が止まる
 
 
 def _t(v):
@@ -334,17 +336,25 @@ def my_score(c, pid, h, mode, difficulty):
     return sid, has
 
 
-def ranked_page(c, page):
-    """ランク譜面の一覧の1ページ → (leaderboards の行, 応答の行の数, 全部の数)。譜面を作った日時の順（rankedAt の順は同じ値・空の譜面が
-    多く、ページをまたいで並びが揺れて 6243 件のうち 86 件が重なり・抜けた。createdAt の順は全部そろった。2026-12-09 に確かめた）"""
-    res = c.get('/api/v2/leaderboards', status='RANKED', limit=PAGE, page=page, sortBy='createdAt', sortDirection='asc', realmId=REALM)
+def _ranked(c, page, direction, **stars):
+    """ランク譜面の一覧の1ページ（譜面を作った日時の順）→ (leaderboards の行, 応答の行の数, 全部の数)"""
+    res = c.get('/api/v2/leaderboards', status='RANKED', limit=PAGE, page=page, sortBy='createdAt', sortDirection=direction, realmId=REALM, **stars)
     rows = each(_data(res), norm_leaderboard, 'leaderboard')
     return [r for r in rows if r['status'] == 3], len(_data(res)), _total(res)
 
 
-def ranked_count(c):
-    """ランク譜面の数（一覧を1件だけ聞いて、全部の数を読む）。分からなければ None"""
-    return _total(c.get('/api/v2/leaderboards', status='RANKED', limit=1, realmId=REALM))
+def ranked_page(c, page):
+    """ランク譜面の一覧の1ページ → (leaderboards の行, 応答の行の数, 全部の数)。譜面を作った日時の順（rankedAt の順は同じ値・空の譜面が
+    多く、ページをまたいで並びが揺れて 6243 件のうち 86 件が重なり・抜けた。createdAt の順は全部そろった。2026-12-09 に確かめた）"""
+    return _ranked(c, page, 'asc')
+
+
+def newest_ranked(c, star_min=None, star_max=None):
+    """作った日の新しいランク譜面の1ページ → (leaderboards の行, 全部の数。分からなければ None)。star_min・star_max で★（枠 REALM の★。境目を含む）を
+    絞ると、数も絞った後の数になる"""
+    stars = {k: v for k, v in (('minStars', star_min), ('maxStars', star_max)) if v is not None}
+    rows, _n, total = _ranked(c, 1, 'desc', **stars)
+    return rows, total
 
 
 def pp_curve(c, lid):

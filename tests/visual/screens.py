@@ -153,6 +153,12 @@ def ss_set(a, _mp=None):
     return a.serve._api_presets_add({'name': 'ScoreSaber', 'copyFrom': 'p1', 'source': 'ss'})['id']
 
 
+def both_set(a, _mp=None):
+    """ScoreSaber のプレイヤーを入れ、p1 を写した BL＋SS のセット（名前「両方」）を足して開く"""
+    a.serve.SETTINGS.update({'ss_player_id': a.ss_id})
+    return a.serve._api_presets_add({'name': '両方', 'copyFrom': 'p1', 'source': 'both'})['id']
+
+
 def ss_home(a, _mp=None):
     """ホームを ScoreSaber の表示にする: ScoreSaber のセットを2つ（長い名前も）足して出力し（振り返りのタブ）、目標の国内順位を
     作り物の ScoreSaber にいる順位（10位）にする（tests/e2e/test_screens.py の ss_home と同じ）"""
@@ -266,7 +272,7 @@ SHOTS = [Shot(f'{s}_{w}', s, w, title=f'{TITLES[s]}（幅{w}）') for s in SCREE
          prep=lambda a, mp: (add_presets(a), a.open('settings'))),
     Shot('home_presets_1280', 'home', 1280, title='ホーム: 振り返りがセットごと',
          prep=lambda a, mp: (a.serve._api_export({'preset': add_presets(a)}), a.open('home'))),
-    Shot('home_rankWhy_1280', 'home', 1280, title='ホーム: 「抜かれた人」の欄の、国内順位が下がった理由',
+    Shot('home_rankWhy_1280', 'home', 1280, title='ホーム: 「抜かれた人」の欄の、国内順位の動きの理由',
          prep=lambda a, mp: (fake_rank_why(a.serve, mp, **ABOVE), a.open('home'))),
     Shot('recommend_diffSets_1280', 'recommend', 1280, title='プレイリスト: 難しさ違いのセットが3つ（着実を開いた）',
          prep=lambda a, mp: (add_diff_sets(a), a.open('recommend'))),
@@ -301,6 +307,13 @@ SHOTS = [Shot(f'{s}_{w}', s, w, title=f'{TITLES[s]}（幅{w}）') for s in SCREE
     Shot('recommend_ssReason_1280', 'recommend', 1280, full=False, title='プレイリスト: ScoreSaber のセットの曲を開いた（JD・BL の評価なし・ScoreSaber のページ）',
          prep=lambda a, mp: (ss_set(a), a.open('recommend'), a.click_sel('.recList .recRow:has(.badge.played) .songName'),
                              a.until("!!document.querySelector('.reasons .ssLb')"))),
+    Shot('recommend_bothSet_1280', 'recommend', 1280, title='プレイリスト: BL＋SS のセット（★・総PP・国内順位とまとめが BL と SS の2つ）',
+         prep=lambda a, mp: (both_set(a), a.open('recommend'), a.until("document.querySelectorAll('.sumBoth .sumSide').length===2"))),
+    Shot('recommend_bothReason_1280', 'recommend', 1280, full=False, title='プレイリスト: BL＋SS のセットの曲を開いた（ScoreSaber の分の説明）',
+         prep=lambda a, mp: (both_set(a), a.open('recommend'), a.click_sel('.recList .recRow:has(.badge.played) .songName'),
+                             a.until("!!document.querySelector('.reasons .ssWhy')"))),
+    Shot('settings_bothSet_1280', 'settings', 1280, title='設定: BL＋SS のセット（取り先の欄の3つ目・[BL+SS] の名前）',
+         prep=lambda a, mp: (both_set(a), a.open('settings'))),
     Shot('recommend_addPresetSs_1280', 'recommend', 1280, full=False, title='プレイリスト: セットを足す小さな画面（データの取り先を選べる）',
          prep=lambda a, mp: (a.serve.SETTINGS.update({'ss_player_id': a.ss_id}), a.open('recommend'), a.click_sel('.presetTab.add'),
                              a.until("!!document.querySelector('.modal .srcChoice')"))),

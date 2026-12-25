@@ -54,6 +54,17 @@ FC_SKIP_BELOW = -0.05
 #     確かめた推定は出力した時の値（全部の直しの後）なので、直しの一番最後（精度の上限・0〜ACC_MAX で切る前）に入れる
 R4_PB_WEIGHT = 0.5
 PB_FLAG_MIN = 0.005   # R4 で動かした量がこの値以上の時だけ印 pb を付ける（小さい時まで毎回付くとうるさい）
+# 2026-12-23 に足した直し（作者の調べ「古い自己ベストの推定」。60日と、控えめより少し積極的にする事は利用者と決めた）:
+#  R6 クリアした日が1日だけと分かっていて（R3 の日の数が 1 で、少なめでない＝印 cleared1）、自己ベストが OLD_PB_DAYS 日以上前の曲
+#     （old_pb_days）は、R4 で前の自己ベストに寄せない。代わりに、ミスの割合を古いほど減らす（OLD_PB_DAYS 日で 0、そこから
+#     OLD_PB_SPAN 日で OLD_PB_GAIN まで。old_pb_adj）。1日しかクリアしていない昔の自己ベストは、今の実力よりも低いことが多く、
+#     そこへ寄せると推定が低く出るため。過去の記録では、R4 を外すと 60日より前の曲の偏りがほぼ無くなり（60日より新しい曲は R4 が
+#     ある方が合う）、もっと古い曲では外しただけではまだ低かった。10% より大きくすると、今度は高く出すぎた。
+#     位置は R4 と同じ直しの一番最後（精度の上限の前）。R4 が無いので、R3 は全部の量が効く。R1（ミスの上乗せ）は足さない: 上の割合は
+#     R1 の無い推定で決めたので、足すと二重に上がる（R1 の無い形では、自己ベストを超える見込みが実際の割合とよく合っていた）
+OLD_PB_DAYS = 60
+OLD_PB_SPAN = 150
+OLD_PB_GAIN = 0.10    # 精度 89% の曲で最大 +1.1%。画面の説明（web/js/screens/recommend.js の FLAGS の old）にも書いている
 # 精度の上限（2026-11-01。model.AccCeiling）: 近い★の、ほかの曲の自分の一番より上の精度は取れないものとして見込みを出す。
 # 推定は上限で頭打ちにし、推定の幅（AccDist）の上限より上の部分は上限で取れたものとみなす（expected_gain）。自己ベストが上限以上の
 # 曲は伸びしろ 0（組み立ての nogain で外れる）。未プレイの曲にもかける（推定がもともと上限より低く、削られるのは幅の上の端だけ）。
@@ -184,6 +195,19 @@ def clear_days_adj(k, partial, acc):
     return (1 - ratio) * max(0.0, 1 - acc)
 
 
+def old_pb_days(k, partial, row, now):
+    """R6 の対象の曲なら自己ベストからの日数、違えば None。k・partial は clear_days の返り値（クリアした日の数, 少なめか）"""
+    ts = row['timeset']
+    if k != 1 or partial or not ts or now - ts < OLD_PB_DAYS * 86400:
+        return None
+    return (now - ts) / 86400
+
+
+def old_pb_adj(days, acc):
+    """R6 の直し（精度 acc に足す値。0 以上）。自己ベストからの日数 days が古いほど、ミスの割合（1 − acc）を多く減らす"""
+    return OLD_PB_GAIN * min(1.0, max(0.0, (days - OLD_PB_DAYS) / OLD_PB_SPAN)) * max(0.0, 1 - acc)
+
+
 def unplayed_pass_drop(pass_rating, stars, p0, star_hi, u):
     """R2 の下げ幅（精度。正の数）: u × (pass − p0)。自分の★の範囲より上の曲は UNPLAYED_BEYOND_MUL 倍。u は設定の値（% → 割合）"""
     if not u or pass_rating is None or pass_rating <= p0:
@@ -215,10 +239,29 @@ def beyond_drop(model, s):
     return max(0.0, -(model.pop_slope or 0.0)) * float(s['beyond_star_factor'])
 
 
+def clear_mul(p_clear, factor):
+    """並び順の値に掛ける、クリアの見込みの分（factor は設定の clear_factor。見込みが無ければ掛けない＝1）"""
+    return 1 - factor * (1 - p_clear) if p_clear is not None else 1.0
+
+
+def others_pp(store, player_id):
+    """その取り先の、自分と同じ国の人（一番新しいランキングで取れた人。自分を除く）の PP（小さい順）"""
+    return np.sort(np.array([r['pp'] for r in store.q(
+        'SELECT pp FROM players WHERE country=(SELECT country FROM players WHERE player_id=?) AND seen_at=? AND player_id<>? '
+        'AND pp IS NOT NULL', (player_id, int(store.meta('ranking_at') or 0), player_id))], dtype=float))
+
+
+def rank_up(others, pp, gain):
+    """総PP が pp から gain 増えた時に上がる国内順位: 今の自分の PP より上で、増えた後の PP 以下の人の数（others は others_pp）"""
+    if gain <= 0 or not len(others):
+        return 0
+    return int(np.searchsorted(others, pp + gain, side='right') - np.searchsorted(others, pp, side='right'))
+
+
 def estimate(store, model, settings, now):
     """ランク譜面ごとの推定。返り値は候補の dict の並び（並び順の値 score の高い順）。
     ScoreSaber の DB（store.source が 'ss'）は PP を ScoreSaber の式（sspp.py）で求める。ScoreSaber の譜面には acc/pass/tech の
-    レーティング・自分のスコアには FC の精度・挑戦の記録が無いので、それを使う直し（R1・R2・R3・R5・クリアの見込み・未クリア）は
+    レーティング・自分のスコアには FC の精度・挑戦の記録が無いので、それを使う直し（R1・R2・R3・R5・R6・クリアの見込み・未クリア）は
     材料が無くて効かない（どれも「無ければ何もしない」形）。総PP の重み（0.965）は同じ"""
     s = settings.values()
     me = model.me
@@ -231,10 +274,7 @@ def estimate(store, model, settings, now):
         attempts.setdefault(a['leaderboard_id'], []).append(a)
     ranked = {l['leaderboard_id'] for l in lbs}
     gain = Gain([r['pp'] for r in model.my_scores.values() if r['leaderboard_id'] in ranked])
-    ranking_at = int(store.meta('ranking_at') or 0)
-    others_pp = np.sort(np.array([r['pp'] for r in store.q(
-        'SELECT pp FROM players WHERE country=(SELECT country FROM players WHERE player_id=?) AND seen_at=? AND player_id<>? '
-        'AND pp IS NOT NULL', (me.player_id, ranking_at, me.player_id))], dtype=float))
+    others = others_pp(store, me.player_id)
     beta = float(s['self_weight'])
     prior = float(s['similar_prior'])
     # 自分の★の範囲より上の下げ方（★1 あたりの精度。比較対象の人の曲線の下がり方 × 設定の倍率。0 なら下げない）。
@@ -283,11 +323,12 @@ def estimate(store, model, settings, now):
         den = b + W + prior
         mix = ((b * r_me if b else 0.0) + sum(w * r for _, w, r in contrib)) / den if den > 0 else 0.0
         est = base + mix
-        # 推定の内訳（精度の割合）: base（曲線）＋ mix（混ぜた上振れ）＋ 直しごとに足した量（r1・r2・r3・r5・r4。付いた物だけ）＋
+        # 推定の内訳（精度の割合）: base（曲線）＋ mix（混ぜた上振れ）＋ 直しごとに足した量（r1・r2・r3・r5・r4・r6。付いた物だけ）＋
         # cap（精度の上限で切った量）＋ clip（0〜ACC_MAX で切った量。どちらも切った時だけ）＝ est_acc。
-        # r1Skipped は R1 の制限（FC_SKIP_BELOW）で足さなかった量（合計には入らない）
+        # r1Skipped は R1 の制限（FC_SKIP_BELOW）か R6 の曲なので足さなかった量（合計には入らない）
         parts = {'base': base, 'mix': mix}
         flags = []
+        old_days = None   # R6 の対象の曲（1日だけクリアした昔の自己ベスト）なら、自己ベストからの日数
         if drop > 0 and hi is not None and x > hi:
             flags.append('beyond')
         if nf:
@@ -307,7 +348,9 @@ def estimate(store, model, settings, now):
                 flags.append('tech')
         elif first_ts is not None:
             # R3: その譜面をクリアした日の数で直す
-            adj = clear_days_adj(*clear_days(attempts.get(lid, []), row, first_ts), est)
+            k, partial = clear_days(attempts.get(lid, []), row, first_ts)
+            old_days = old_pb_days(k, partial, row, now)
+            adj = clear_days_adj(k, partial, est)
             if adj:
                 est += adj
                 parts['r3'] = adj
@@ -317,13 +360,20 @@ def estimate(store, model, settings, now):
             extra = (row['fc_acc'] - row['acc']) - (model.fc_norm(lb['pass_rating']) if model.fc_norm else 0.0)
             if extra >= FC_GAP_MIN:
                 add = s['fc_gap_factor'] * extra
-                if r_me is not None and r_me < FC_SKIP_BELOW:
+                if old_days is not None or (r_me is not None and r_me < FC_SKIP_BELOW):
                     parts['r1Skipped'] = add
                 else:
                     est += add
                     parts['r1'] = add
                     flags.append('fc')
-        if r_me is not None and R4_PB_WEIGHT:
+        if old_days is not None:
+            # R6: 1日だけクリアした昔の自己ベストには寄せず（R4 を掛けない）、古いほどミスの割合を減らす
+            d = old_pb_adj(old_days, est)
+            if d:
+                est += d
+                parts['r6'] = d
+            flags.append('old')
+        elif r_me is not None and R4_PB_WEIGHT:
             # R4: 前の自己ベストとの間に寄せる（ほかの直しの後）
             d = R4_PB_WEIGHT * (row['acc'] - est)
             if d:
@@ -375,7 +425,6 @@ def estimate(store, model, settings, now):
             p_clear = model.clear(lb['pass_rating'], played and not nf, k)
             if k > 0 and model.clear.c:   # 下げる前の見込みも出す（開いた欄の説明）
                 fails = {'days': hard + soft, 'soft': soft, 'base': model.clear(lb['pass_rating'], played and not nf)}
-        clear_mul = 1 - cf * (1 - p_clear) if p_clear is not None else 1.0
         # 自己ベストが無い曲の挑戦の記録（BeatLeader にはクリアしたプレイしかスコアが残らない。挑戦したがクリアしていない曲を
         # 画面で「未クリア」と分けるため）。練習は数えない
         tried = None
@@ -399,10 +448,7 @@ def estimate(store, model, settings, now):
                        'n': cap_n, 'window': None if overall else cap_w, 'over': over}   # window は使った窓の幅（±★）。None なら同じモードの全部の曲の一番
             if (best and best >= cap) or over >= CAP_FLAG_SHARE:
                 flags.append('cap')
-        # 上がる国内順位: 今の自分の PP より上で、増えた後の PP（期待値の分）以下の人の数
-        up = 0
-        if g > 0 and len(others_pp):
-            up = int(np.searchsorted(others_pp, me.pp + g, side='right') - np.searchsorted(others_pp, me.pp, side='right'))
+        up = rank_up(others, me.pp, g)   # 上がる国内順位（期待値の分）
         top = sorted(contrib, key=lambda c: -c[1])[:3]
         out.append({
             'leaderboard_id': lid, 'kind': 'played' if played else 'unplayed', 'hash': lb['hash'], 'song': lb['song_name'],
@@ -423,7 +469,10 @@ def estimate(store, model, settings, now):
             'tried': tried, 'fails': fails,
             'gain': g, 'p_up': p_up if best else None, 'gain_up': gain_up, 'acc_cap': acc_cap,
             'rank_up': up, 'confidence': conf, 'clear': p_clear,
-            'score': g * conf * clear_mul, 'flags': flags, 'similar_n': len(contrib),
+            'score': g * conf * clear_mul(p_clear, cf), 'flags': flags, 'similar_n': len(contrib),
+            # 推定の幅の中心（上限で切る前の推定）と、自分の結果がある曲か（AccDist に渡した物）。BL＋SS のセットが同じ幅で ScoreSaber の増えを
+            # 求めるのに使う（both.py。画面にも保存したリストにも出さない）
+            'center': center, 'has_self': r_me is not None,
             'refs': [{'id': p.player_id, 'name': p.name, 'acc': p.acc.get(lid), 'residual': r, 'sim': w,
                       'mods': p.mods.get(lid, '')} for p, w, r in top],
         })

@@ -146,6 +146,24 @@ def test_cap_and_pb_notes(ui, monkeypatch):
     assert '• 推定を前の自己ベストとの真ん中に寄せた（' in '\n'.join(notes), notes
 
 
+def test_old_pb_note(ui, monkeypatch):
+    # R6（1日だけクリアした昔の自己ベスト）: 開いた欄に決まり文句が出て、「下の • の分も直して」に入る。前の自己ベストに寄せた（pb）は出ない
+    from collections import OrderedDict
+    from core.estimate import recommend as R
+    monkeypatch.setattr(R, 'clear_days', lambda atts, row, first_ts: (1, False))   # 作り物の自己ベストは 2023 年。クリアした日は1日だけとみなす
+    model, _ = ui.serve.ENGINE.get(ui.serve.SETTINGS.view('p1'))
+    monkeypatch.setattr(ui.serve.ENGINE, '_ests', OrderedDict())   # 推定を作り直させる（終わったら元の推定に戻る）
+    r = ui.serve._api_recommend_rebuild({'preset': 'p1'})
+    c = next(x for x in r['items'] if x['kind'] == 'played')
+    assert {'old', 'cleared1'} <= set(c['flags']) and 'pb' not in c['flags']
+    ui.open('recommend')
+    ui.click_sel(f'.recRow[data-id="{c["leaderboard_id"]}"] .songName')
+    notes = ui.js("[...document.querySelectorAll('.reasons .flag')].map(d=>d.innerText)")
+    assert any(x.startswith('• 自己ベストが60日以上前で、クリアした日が1日だけ（') for x in notes), notes
+    assert not any('真ん中に寄せた' in x for x in notes), notes
+    assert '下の • の分も直して' in ui.js("document.querySelector('.reasons').innerText")
+
+
 def test_tech_drop_note(ui):
     # R5: 自分の結果が無い曲で tech が基準（クリアしてきた曲の tech の中央）より高い曲は、開いた欄に tech で下げた分を出す
     # （設定の値 × (tech − 中央)。印 tech の決まり文句は出さずに、数値の入った文にする）

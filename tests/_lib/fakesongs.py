@@ -106,8 +106,10 @@ AUDIO = "document.querySelector('#player audio')"
 
 
 def press_play(a, box='', index=0):
-    """box の中の index 番目の ▶ を押して、音が進むまで待つ"""
-    a.click_sel((box + ' .playBtn').strip(), index=index)
+    """box の中の index 番目の ▶ を押して、音が進むまで待つ（▶ は手元の曲の一覧が来てから付くので、付くのを待ってから押す）"""
+    sel = (box + ' .playBtn').strip()
+    a.until('document.querySelectorAll(%s).length>%d' % (json.dumps(sel), index), what='▶ が付く')
+    a.click_sel(sel, index=index)
     a.until("(()=>{const x=%s; return !!x && !x.paused && x.readyState>=3 && x.currentTime>0 && Number.isFinite(x.duration);})()" % AUDIO, what='鳴り始める')
 
 

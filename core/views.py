@@ -103,29 +103,19 @@ def _in_lists(store, settings, items):
 
 
 def _compare(store, me, players, t):
-    """取得の回 t と今の比較（伸ばした曲・抜いた人・抜かれた人）。players は今回のランキングの人"""
+    """取得の回 t と今の比較（伸ばした曲と、何かが変わったか）。players は今回のランキングの人。抜いた人・抜かれた人の一覧は _people"""
     snap = {x['player_id']: x for x in store.q('SELECT player_id, pp, country_rank FROM player_snapshots WHERE run_at=?', (t,))}
-    prev = {k: v['country_rank'] for k, v in snap.items()}
-    mine = snap.get(me['player_id'])
+    mine = snap.pop(me['player_id'], None)
     my_prev = mine['country_rank'] if mine else None
     rank = me['country_rank']
-    passed, passed_by, by_ids = [], [], set()
-    if my_prev and rank:
-        for r in players:
-            p = prev.get(r['player_id'])
-            if not p or r['player_id'] == me['player_id'] or not r['country_rank']:
-                continue
-            if p < my_prev and r['country_rank'] > rank:
-                passed.append({'name': r['name'], 'countryRank': r['country_rank'], 'pp': r['pp']})
-            elif p > my_prev and r['country_rank'] < rank:
-                passed_by.append({'name': r['name'], 'countryRank': r['country_rank'], 'pp': r['pp']})
-                by_ids.add(r['player_id'])
-    passed.sort(key=lambda x: x['countryRank'])
-    passed_by.sort(key=lambda x: x['countryRank'])
+
+    def swapped(r):   # 自分と上下が入れ替わった人か
+        p = (snap.get(r['player_id']) or {}).get('country_rank')
+        return bool(p and r['country_rank']) and (p < my_prev and r['country_rank'] > rank or p > my_prev and r['country_rank'] < rank)
     improved, gain = _improved_since(store, t, me['player_id'])
     moved = bool(mine) and (my_prev != rank or abs((mine['pp'] or 0) - (me['pp'] or 0)) >= 0.005)
-    return {'prev': prev, 'prevAt': t, 'myPrev': my_prev, 'improved': improved, 'improvedGain': gain, 'passed': passed,
-            'passedBy': passed_by, 'passedByIds': by_ids, 'changed': bool(improved or passed or passed_by or moved)}
+    return {'prevAt': t, 'myPrev': my_prev, 'improved': improved, 'improvedGain': gain,
+            'changed': bool(improved or moved or (my_prev and rank and any(swapped(r) for r in players)))}
 
 
 def _seen_range(ranks, mine):
@@ -168,9 +158,9 @@ def _ranking_of(store, me, t):
 
 
 def _rank_step(a, b):
-    """続いた 2 つの取得の回 a → b（_ranking_of）で、自分の国内順位が動いた内訳。順位は「自分より上の人数＋1」なので、動いた数は、上に増えた人の数 −
+    """2 つの取得の回 a → b（_ranking_of。間に別の回があってもよい）で、自分の国内順位が動いた内訳。順位は「自分より上の人数＋1」なので、動いた数は、上に増えた人の数 −
     上から減った人の数と同じになる。それを、両方の回で見えている一番上の順位 lo（大きい方の lo）を境に分ける:
-      passed・passedBy: 両方の回で見えていて、自分が抜いた人・自分を抜いた人（_compare と同じ決め方＝変える時は両方）
+      passed・passedBy: 両方の回で見えていて、自分が抜いた人・自分を抜いた人（ホームの 2 つの列に出す人）
       inNew・inGone: 境から自分までの間に新しく見えた人・見えなくなった人
       out: 境より上での差し引きの増減（＋は増えた）
     境から下は b で lo 位から順に並ぶので、境より上で 1 人増えると、境のすぐ上にいた人が押し下げられて範囲に入ってくる。a で見えず b で自分より上に
@@ -219,67 +209,93 @@ def _rank_step(a, b):
     return out
 
 
-def _rank_why(store, me, chg, runs):
-    """「抜かれた人」の一覧だけでは分からない、国内順位が下がった理由（「抜かれた人」の欄の中に短く出す。順位は自分の上下のページだけを取るので、範囲の
-    外で人が増えると、誰にも抜かれていないのに順位が下がって見えた。2026-12-17 の利用者の要望で、ずれがある時だけの短い形にした）。
-    chg は「前回からの変化」の比べた結果（_compare）、runs は比べる回から今までの取得の回（新しい順）。見るのは自分の順位が動いた一番新しい回だけ
-    （ランキングが取れなかった回は飛ばして、その前の回と比べる）で、上がった時と、下がった数がその回に抜かれて一覧に出ている人で足りる時は None。
-    返り値: at（その回）・from・to（順位）・lo・hi（取得した範囲。lo は増減を分けた境）・out（lo 位より上で増えた数）・inNew（範囲の中に新しく見えた人）・
-    back（この間に抜いた後に抜き返された人。一覧は比べる回と今だけを比べるので出ない）・also（ほかの、一覧に出ていない抜かれた人）。
-    out・inNew・back・also がどれも無ければ、下がった分の内訳が分からない（_rank_step の rest・apart）。
-    none は、比べる回から今までに、範囲の中では誰にも抜かれていないと言い切れるか（範囲の外で抜かれたかもしれないので「ありません」とは
-    言えない。2026-12-17 の利用者の指摘）: 比べる回と今を直に比べて、自分より上に来た人も、合わない分も無い時だけ True"""
-    new = now = None
-    for t in runs:
-        old = _ranking_of(store, me, t)
-        if old and new and old['rank'] != new['rank']:
-            break
-        new = old or new
-        now = now or new
-    else:
+def _why_needed(x):
+    """「抜かれた人」の欄に理由（_rank_why）を出すか: 比べる期間の全体の国内順位の動きが、一覧の人（抜かれた人 − 抜いた人）だけでは合わない時だけ
+    （2026-12-17 の利用者の要望「ずれがある時だけ」）。下がった時だけでなく、同じ時・上がった時も出す（2026-12-24 に利用者が決めた。順位は同じなのに
+    「抜かれた人 1人」とだけ出ると矛盾して見える）。出す条件を決めるのはここだけ"""
+    return x['to'] - x['from'] != len(x['passedBy']) - len(x['passed'])
+
+
+def _rank_why(a, b, x, person):
+    """2 つの列の人だけでは分からない、国内順位の動きの理由（「抜かれた人」の欄の中に短く出す。順位は自分の上下のページだけを取るので、範囲の
+    外で人が増えると、誰にも抜かれていないのに順位が下がって見えた。上で人が減れば、抜かれたのに順位が同じに見える）。2 つの列と同じ期間 a → b を直に比べた内訳 x（_rank_step）をそのまま渡すので、
+    抜かれた人 − 抜いた人 ＋ out ＋ inNew − inGone ＋ rest は必ず順位の動きになる。出さない時（_why_needed）は None。
+    返り値: since・at（比べた 2 つの取得の回）・from・to（順位）・lo・hi（取得した範囲。lo は増減を分けた境）・out（lo 位より上の差し引きの増減）・
+    inNew（範囲の中に新しく見えた人）・inGone（範囲の中で見えなくなった人。順位は前の回の物）・rest（足しても合わない分）。
+    out・inNew・inGone がどれも無ければ、内訳が分からない（_rank_step の rest・apart）。
+    none は、範囲の中では誰にも抜かれていないと言い切れるか（範囲の外で抜かれたかもしれないので「ありません」とは言えない。2026-12-17 の利用者の
+    指摘）: 自分より上に来た人も、合わない分も無い時だけ True"""
+    if not _why_needed(x):
         return None
-    x = _rank_step(old, new)
-    if x['to'] - x['from'] <= len(x['passedBy'] & chg['passedByIds']):
+    return {'since': a['at'], 'at': b['at'], 'from': x['from'], 'to': x['to'], 'lo': b['lo'] if x['apart'] else x['lo'], 'hi': b['hi'],
+            'out': x['out'], 'rest': x['rest'], 'none': not (x['apart'] or x['rest'] or x['passedBy'] or x['inNew']),
+            **{k: [person(pid, r) for pid, r in x[k]] for k in ('inNew', 'inGone')}}
+
+
+def _people(store, me, prev_at, since, run_at):
+    """抜いた人・抜かれた人と、国内順位の動きの理由。返り値 {peopleSince, passed, passedBy, rankWhy}。
+    数え始めはカード・タイルの差と同じ「前回の出力から」（since＝_at_export の at。2026-12-24 の利用者の指摘: カードの順位の差と、抜かれた人の数が
+    合わず矛盾して見えた）。出力した後にまだ更新していない・出力が無い・出力の前に取得していない時は、伸ばした曲と同じ回（prev_at＝_changes）から
+    （2 つの列が空にならないように）。期間を選ぶのはここだけ。
+    比べる 2 つの回は、国内ランキングが取れている回にする（取れていない回と比べると、いる人を「ありません」と言ってしまう）: 今は取れている一番新しい回、
+    数え始めは決めた回から前へさかのぼって（無ければ後ろへ）取れている回。比べられる回が無ければ peopleSince が None。
+    peopleSince: at（数え始めの取得の回）・to（今の側の回）・exportAt（「前回の出力から」の時だけ、出力の時刻。画面は at でなくこの時刻を見出しに書く）"""
+    def ranking(where, args, order='DESC'):
+        for r in store.q('SELECT DISTINCT run_at AS t FROM player_snapshots WHERE player_id=? AND %s ORDER BY t %s LIMIT ?' % (where, order),
+                         (me['player_id'], *args, CHANGE_LOOKBACK)):
+            got = _ranking_of(store, me, r['t'])
+            if got:
+                return got
         return None
-    hidden = [] if x['apart'] else sorted(((pid, new['rows'][pid][1]) for pid in x['passedBy'] - chg['passedByIds']), key=lambda v: v[1])
-    was_above = {pid for pid, _ in hidden if 0 < (chg['prev'].get(pid) or 0) < (chg['myPrev'] or 0)}   # 比べる回では自分より上にいた
-    rows = {'inNew': x['inNew'], 'back': [v for v in hidden if v[0] in was_above], 'also': [v for v in hidden if v[0] not in was_above]}
-    base = _ranking_of(store, me, runs[-1])
-    whole = _rank_step(base, now) if base else None
-    none = bool(whole) and not (any(rows.values()) or chg['passedByIds'] or whole['passedBy'] or whole['inNew'] or whole['rest'] or whole['apart'])
-    ids = [pid for v in rows.values() for pid, _ in v]
+    out = {'peopleSince': None, 'passed': [], 'passedBy': [], 'rankWhy': None}
+    now = ranking('run_at<=?', (run_at,)) if run_at and prev_at else None
+    if not now:
+        return out
+    at = since['at'] if since else None
+    start = at if at and at < now['at'] else prev_at
+    base = ranking('run_at<=? AND run_at<?', (start, now['at'])) or ranking('run_at>? AND run_at<?', (start, now['at']), 'ASC')
+    if not base:
+        return out
+    x = _rank_step(base, now)
+    ids = [*x['passed'], *x['passedBy'], *(pid for k in ('inNew', 'inGone') for pid, _ in x[k])]
     names = {r['player_id']: r['name'] for r in store.q('SELECT player_id, name FROM players WHERE player_id IN (%s)'
                                                         % ','.join('?' * len(ids)), ids)} if ids else {}
-    return {'at': new['at'], 'from': x['from'], 'to': x['to'], 'lo': new['lo'] if x['apart'] else x['lo'], 'hi': new['hi'], 'out': max(0, x['out']), 'none': none,
-            **{k: [{'name': names.get(pid) or pid, 'countryRank': r} for pid, r in v] for k, v in rows.items()}}
+
+    def person(pid, rank):
+        return {'name': names.get(pid) or pid, 'countryRank': rank}
+
+    def people(pids):
+        return sorted(({**person(pid, now['rows'][pid][1]), 'pp': now['rows'][pid][0]} for pid in pids), key=lambda v: v['countryRank'])
+    return {'peopleSince': {'at': base['at'], 'to': now['at'], 'exportAt': since['exportAt'] if base['at'] == at else None},
+            'passed': people(x['passed']), 'passedBy': people(x['passedBy']), 'rankWhy': _rank_why(base, now, x, person)}
 
 
 def _changes(store, me, ranking_at, run_at):
-    """「前回からの変化」。比べる回は、自分が伸ばした曲が見つかる所（最後に曲を伸ばす前の取得）まで前の取得へさかのぼる。抜いた・抜かれた人も
-    同じ回から数える。遊んでいない日の取得で、伸ばした曲の一覧が空にならないように（順位の変化でさかのぼるのをやめると、上の人が
-    ランキングからいなくなった・抜かれただけの取得で、前に伸ばした曲が消える。2026-12-15 に利用者の報告で直した）。
-    さかのぼれる回に伸ばした曲が無ければ、ほかの変化（抜いた／抜かれた・自分の順位や PP）のある一番新しい回、それも無ければ直前の回と比べる"""
+    """「前回からの変化」の自分が伸ばした曲。比べる回は、自分が伸ばした曲が見つかる所（最後に曲を伸ばす前の取得）まで前の取得へさかのぼる。
+    遊んでいない日の取得で、伸ばした曲の一覧が空にならないように（順位の変化でさかのぼるのをやめると、上の人がランキングからいなくなった・
+    抜かれただけの取得で、前に伸ばした曲が消える。2026-12-15 に利用者の報告で直した）。
+    さかのぼれる回に伸ばした曲が無ければ、ほかの変化（抜いた／抜かれた・自分の順位や PP）のある一番新しい回、それも無ければ直前の回と比べる。
+    抜いた人・抜かれた人の数え始めは別（_people）"""
     runs = [r['run_at'] for r in store.q('SELECT DISTINCT run_at FROM player_snapshots WHERE player_id=? AND run_at < ? '
                                          'ORDER BY run_at DESC LIMIT ?', (me['player_id'], run_at, CHANGE_LOOKBACK))] if run_at else []
     if not runs:
-        return {'prev': {}, 'prevAt': None, 'myPrev': None, 'improved': [], 'improvedGain': 0.0, 'passed': [], 'passedBy': [], 'rankWhy': None}
-    players = store.q('SELECT player_id, name, pp, country_rank FROM players WHERE country=? AND seen_at=?', (me['country'], ranking_at))
+        return {'prevAt': None, 'myPrev': None, 'improved': [], 'improvedGain': 0.0}
+    players = store.q('SELECT player_id, country_rank FROM players WHERE country=? AND seen_at=? AND player_id<>?',
+                      (me['country'], ranking_at, me['player_id']))
     first = moved = None
     for t in runs:
         c = _compare(store, me, players, t)
         if c['improved']:
-            break
+            return c
         first = first or c
         moved = moved or (c if c['changed'] else None)
-    else:
-        c = moved or first
-    return {**c, 'rankWhy': _rank_why(store, me, c, [run_at] + [t for t in runs if t >= c['prevAt']])}
+    return moved or first
 
 
 def _at_export(store, me):
     """「前回の出力から」の比べる元: 一番新しい出力（どのセットでも）の時刻と、その時刻以前で一番新しい取得の回の各人の PP・順位。
     返り値 ({exportAt, at}, {player_id: {pp, rank, country_rank}})。出力が無ければ (None, {})、出力の前に取得していなければ at が None。
-    上下の人の表とタイルに出す（1週間に何回も遊ぶので「先週から」だけでは今回どうだったかが分からない。2026-11-01 の利用者の要望）"""
+    上下の人の表・タイル・カードと、抜いた人・抜かれた人（_people）に使う（1週間に何回も遊ぶので「先週から」だけでは今回どうだったかが分からない。2026-11-01 の利用者の要望）"""
     e = store.q1('SELECT MAX(exported_at) AS t FROM exports')
     if not e or not e['t']:
         return None, {}
@@ -292,14 +308,15 @@ def _at_export(store, me):
 
 def _review(store, settings, player_id, source):
     """前回のプレイリストの結果（review.last）。セットの並び（設定の presets の順＝おすすめの画面のタブの順）に並べ、セットの名前と
-    取り先（source。タブの印）を付ける。出すのは今その取り先のセット（ScoreSaber の表示は ScoreSaber のセットの出力だけ。取り先を
-    切り替えたセットの、前の取り先の DB に残った出力は出さない）。消したセット・アーカイブしたセットの分は出さない"""
-    ps = [p for p in settings.presets(brief=True) if p.get('source', sources.BL) == source]
+    取り先（source。タブの印。BL＋SS のセットは 'both'）を付ける。出すのは今その取り先のセット（ScoreSaber の表示は ScoreSaber のセットの
+    出力だけ。取り先を切り替えたセットの、前の取り先の DB に残った出力は出さない）と、BL＋SS のセット（出力を両方の DB に残してあるので、
+    BeatLeader の表示では BeatLeader の・ScoreSaber の表示では ScoreSaber の伸びになる）。消したセット・アーカイブしたセットの分は出さない"""
+    ps = [p for p in settings.presets(brief=True) if source in sources.dbs_of(p.get('source', sources.BL))]
     rv = review.last(store, player_id, [p['id'] for p in ps])
     if not rv:
         return None
-    names = {p['id']: p['name'] for p in ps}
-    return {**rv, 'runs': [{**r, 'presetName': names[r['preset']], 'source': source} for r in rv['runs']]}
+    by = {p['id']: p for p in ps}
+    return {**rv, 'runs': [{**r, 'presetName': by[r['preset']]['name'], 'source': by[r['preset']].get('source', sources.BL)} for r in rv['runs']]}
 
 
 def _day(ts):
@@ -333,6 +350,7 @@ def home(store, settings):
     run_at = snap['t'] if snap else None
     chg = _changes(store, me, ranking_at, run_at)
     since, then = _at_export(store, me)
+    people = _people(store, me, chg['prevAt'], since, run_at)
     mine = then.get(me['player_id']) or {}
 
     # 目標順位の人と、そこまでの差（その人を超えるのに要る PP）
@@ -400,8 +418,8 @@ def home(store, settings):
                # 前回の出力の時点（_at_export）の自分の PP・世界順位・国内順位（タイルの「前回の出力から」）
                'exportPp': mine.get('pp'), 'exportRank': mine.get('rank'), 'exportCountryRank': mine.get('country_rank')},
         'target': target_out, 'neighbors': near, 'poolPp': pool_pp,
-        'improved': improved, 'improvedGain': chg['improvedGain'], 'passed': chg['passed'], 'passedBy': chg['passedBy'],
-        'rankWhy': chg['rankWhy'],
+        'improved': improved, 'improvedGain': chg['improvedGain'],
+        **people,   # 抜いた人・抜かれた人（数え始めは peopleSince）と、国内順位の動きの理由
         'dataAt': run_at, 'prevAt': chg['prevAt'], 'sinceExport': since,
         'ppCheck': {'api': me['pp'], 'calc': calc, 'ok': calc is None or abs(calc - me['pp']) < 0.5},
         'history': store.q('SELECT date, pp, country_rank AS countryRank FROM self_history ORDER BY date DESC LIMIT 60'),

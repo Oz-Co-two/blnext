@@ -22,6 +22,7 @@ import numpy as np
 
 from . import clear as C
 from .order import default_order
+from .recommend import others_pp
 from .. import sources
 
 RUNNERS_UP = 10      # 次点として見せる数
@@ -258,13 +259,24 @@ def read_other_plays(store, other, player):
     return out
 
 
+def _outlook(chosen, gain_of, pp, rank, others):
+    """リストで増える総PP の見込みと国内順位 {gain, newPp, rank, newRank, passed}。曲ごとの「クリアできる見込み × 増える総PP（推定の幅で見た
+    期待値。recommend.py）」の合計。gain_of は曲 → 増える総PP、others は同じ国の人の PP。
+    2026-10-28 までは全部が推定どおり取れた場合の値だったが、推定が自己ベストより低い曲は 0 になるので、曲ごとの値と合わなかった"""
+    gain = sum((gain_of(c) or 0.0) * (1.0 if c.get('clear') is None else c['clear']) for c in chosen)
+    passed = int(((others > pp) & (others <= pp + gain)).sum()) if len(others) else 0
+    return {'gain': gain, 'newPp': pp + gain, 'rank': rank, 'newRank': rank - passed if rank else None, 'passed': passed}
+
+
 def assemble(est, model, settings, store, session=None, now=None, other_songs=None, never_keys=None, other_plays=None):
     """組み立てた結果の dict。settings はセットから見た設定（Settings.view。Settings なら画面で開いているセット）。
     session は画面での一時的な操作 {removed: set, added: set}（そのセットの物。アプリを閉じるまで）。
     other_songs は候補から外す曲の hash の集合（exclude_other_sets がオンの時の、ほかのセットの保存したリストの曲。serve.py が渡す。
     hash で比べるので同じ曲の別難易度も外す）。固定した曲・入れ替えで選んだ曲は、どのフィルタよりも優先して入れる。
     never_keys は取り先をまたいだ「今後出さない」の曲の鍵（marks）。other_plays はクールダウンで合わせて数えるもう片方の取り先の記録
-    （read_other_plays が作った物。ScoreSaber を使っていなければ None）"""
+    （read_other_plays が作った物。ScoreSaber を使っていなければ None）。
+    BL＋SS のセット（both.py。曲に ss・model に ss がある）は、★の範囲・クールダウンなどは BeatLeader の値で見て、どちらかの増えが 0 の曲を外し、
+    まとめ（summary）に ScoreSaber の分 ss を足す"""
     s = settings.values()
     preset = getattr(settings, 'preset', None) or s['active_preset']
     now = now or int(time.time())
@@ -310,7 +322,7 @@ def assemble(est, model, settings, store, session=None, now=None, other_songs=No
             return 'pass'
         if min_clear > 0 and c.get('clear') is not None and c['clear'] < min_clear:
             return 'clear'
-        if c['gain'] <= 0:
+        if c['gain'] <= 0 or (c.get('ss') and c['ss']['gain'] <= 0):
             return 'nogain'
         return None
 
@@ -386,19 +398,13 @@ def assemble(est, model, settings, store, session=None, now=None, other_songs=No
     # 6. 並び（基本の並び。手で並べた順は serve.py が保存したリストで保つ）
     chosen = default_order(chosen)
 
-    # このリストで増える総PP の見込み: 曲ごとの「クリアできる見込み × 増える総PP（推定の幅で見た期待値。recommend.py）」の合計。
-    # 2026-10-28 までは全部が推定どおり取れた場合の値だったが、推定が自己ベストより低い曲は 0 になるので、曲ごとの値と合わなかった
-    total_gain = sum((c['gain'] or 0.0) * (1.0 if c.get('clear') is None else c['clear']) for c in chosen)
-    me_pp = model.me.pp or 0
-    others = store.q('SELECT pp FROM players WHERE country=(SELECT country FROM players WHERE player_id=?) AND seen_at=? '
-                     'AND player_id<>? AND pp IS NOT NULL', (model.me.player_id, int(store.meta('ranking_at') or 0), model.me.player_id))
-    others = np.array([r['pp'] for r in others], dtype=float)
-    passed = int(((others > me_pp) & (others <= me_pp + total_gain)).sum()) if len(others) else 0
-    rank = model.me.country_rank
+    summary = _outlook(chosen, lambda c: c['gain'], model.me.pp or 0, model.me.country_rank, others_pp(store, model.me.player_id))
+    side = getattr(model, 'ss', None)
+    if side is not None:
+        summary['ss'] = _outlook(chosen, lambda c: c['ss']['gain'], side.pp, side.rank, side.others)
     return {
         'items': chosen, 'runnersUp': runners, 'slots': slots, 'short': short, 'counts': counts,
-        'summary': {'gain': total_gain, 'newPp': me_pp + total_gain, 'rank': rank, 'newRank': rank - passed if rank else None,
-                    'passed': passed},
+        'summary': summary,
         # ★の範囲（上限の 0＝効かない・下限の 0＝自動）とそれで外した曲の数、値を選ぶ参考（recent_stars）。starMinAuto は自動で決めた
         # 下限 {モード: ★ か None（決められず下限なし）}（下限を数字で決めたセットは None）
         'filters': {'starMin': star_min, 'starMax': star_max, 'starMinAuto': auto_min, 'starOut': n_out('stars'),

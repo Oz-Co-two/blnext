@@ -200,6 +200,7 @@ button.coverTile:focus-visible{ border-color:var(--accent-text); }
 .srcMark{ display:inline-block; font-size:10px; font-weight:700; letter-spacing:.04em; line-height:14px; padding:0 4px; margin-right:6px;
   border:1px solid currentColor; border-radius:4px; vertical-align:1px; opacity:.85; }
 .srcMark.ss{ background:var(--widget2); border-color:var(--widget2); color:var(--text); opacity:1; }
+.srcMark.both{ background:linear-gradient(90deg, transparent 50%, var(--widget2) 50%); color:var(--text); opacity:1; }   /* BL＋SS: 左が線（BL）・右が塗り（SS） */
 .srcOpts{ display:flex; flex-wrap:wrap; gap:6px 16px; color:var(--text); font-size:13px; }
 .srcOpt .srcMark{ margin:0 0 0 2px; }
 /* 取り先の公式のアイコン（home.js の srcBadge。ScoreSaber を使う時の、ホームの切り替えとプロフィールのカードだけ。アプリが各サービスの
@@ -338,8 +339,11 @@ svg.chart .refLbl{ fill:var(--textdim); font-size:11px; }
 /* 前回からの変化の3列（home.js の changes）。列は横に並ぶと同じ高さに伸びるので、枠（.chgBox）も一番長い列の高さにそろう。
    枠の高さの上限（--chgMax）は伸ばした曲が10曲入る高さ（360px より低くはしない）を home.js の fitChg が測って .chgGrid に置く。
    縦に並ぶ時は、人の枠は 360px のまま。超えた分は枠の中でスクロールする */
-.chgGrid{ display:grid; grid-template-columns:minmax(0,3fr) minmax(0,1fr) minmax(0,1fr); gap:18px; }   /* 伸ばした曲は情報が多いので広く */
-.chgCol{ display:flex; flex-direction:column; min-width:0; }
+.chgGrid{ display:grid; grid-template-columns:minmax(0,3fr) minmax(0,1fr) minmax(0,1fr); gap:0 18px; }   /* 伸ばした曲は情報が多いので広く */
+/* 列は 見出し（.chgHead）と枠（.chgBox）の2段。段の高さを3列でそろえる（subgrid）ので、見出しが折り返しても枠の上の端がそろう。伸ばした曲は
+   見出しを段の下に寄せる（人の列の見出しは日付の行の分だけ高い。この列は切り取って載せるので、見出しと枠の間を空けない） */
+.chgCol{ display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:subgrid; grid-row:span 2; min-width:0; }
+.chgCol[data-key="improved"] > .chgHead{ align-self:end; }
 /* 伸ばした曲の列の幅を決めた時（.fixedW と --chgW。home.js の chgWidth・設定 home_improved_width）は、その幅にして残りを抜いた人・抜かれた人で分ける。
    窓が狭くて入らない時は、ほかの2列に --chgRest（人の列 120px ×2 ＋ 列の間 18px ×2。つまみもこの値で止める）を残す幅まで縮める */
 .chgGrid{ --chgRest:276px; }
@@ -355,9 +359,11 @@ svg.chart .refLbl{ fill:var(--textdim); font-size:11px; }
 .chgCol .chgCount{ font-weight:400; }
 .chgCol .chgSplit{ color:var(--textmute); font-size:12px; }
 .chgCol h3 .brandMark{ margin-left:auto; align-self:center; }
-.chgBox{ flex:1 1 auto; max-height:var(--chgMax, 360px); overflow-y:auto; background:var(--bg); border:1px solid var(--outline); border-radius:8px; padding:2px 10px; }
+.chgCol h3:has(+ .chgSince){ margin-bottom:1px; }
+.chgSince{ margin-bottom:8px; line-height:1.4; }   /* 人の列の、数え始めた時（home.js の peopleSince） */
+.chgBox{ max-height:var(--chgMax, 360px); overflow-y:auto; background:var(--bg); border:1px solid var(--outline); border-radius:8px; padding:2px 10px; }
 .chgBox > p{ margin:6px 0; }
-/* 国内順位が下がった理由（home.js の rankWhy）。「抜かれた人」の一覧の上か、「ありません」の代わり。狭い列でも折り返して読めるように */
+/* 国内順位の動きの理由（home.js の rankWhy）。「抜かれた人」の一覧の上か、「ありません」の代わり。狭い列でも折り返して読めるように */
 .rankWhy{ margin:6px 0; font-size:12px; line-height:1.5; color:var(--textmute); overflow-wrap:anywhere; }
 .rankWhy p{ margin:0; }
 .rankWhy p + p{ margin-top:3px; }
@@ -381,6 +387,7 @@ ul.chg .name{ flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowra
 }
 @container main (max-width: 700px){
   .chgGrid{ grid-template-columns:minmax(0,1fr); gap:10px; --chgRest:0px; }
+  .chgCol{ grid-template-rows:auto; grid-row:auto; }
   .chgGrid.fixedW{ grid-template-columns:min(var(--chgW), 100%); }   /* 縦に並ぶ時も決めた幅（入らなければ本文の幅）。人の列も同じ幅 */
   .chgCol:not([data-key="improved"]) > .chgBox{ max-height:360px; }
 }
@@ -505,6 +512,12 @@ button.diffStop:hover{ background:none; color:var(--text); }
 .recRough{ max-width:24em; margin-top:4px; margin-left:auto; }
 .sumBig{ font-size:40px; font-weight:700; line-height:1.15; font-variant-numeric:tabular-nums; }
 .unitBig{ font-size:18px; color:var(--textdim); }
+/* BL＋SS のセットのまとめ: BeatLeader と ScoreSaber の見込みを横に並べる（狭い時は縦に） */
+.sumBoth{ display:flex; flex-wrap:wrap; justify-content:flex-end; gap:4px 24px; }
+.sumBoth .sumBig{ font-size:28px; }
+.sumBoth .unitBig{ font-size:14px; }
+.sumBoth .srcMark{ vertical-align:6px; }
+.reasons .srcMark{ margin-right:5px; }
 .outRow{ display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:10px 16px; border-top:1px solid var(--outline); padding-top:12px; }
 .outBox{ display:flex; flex-direction:column; gap:5px; align-items:flex-start; min-width:0; }
 .pathRow{ display:flex; gap:8px; align-items:baseline; min-width:0; max-width:100%; }
@@ -524,6 +537,9 @@ button.diffStop:hover{ background:none; color:var(--text); }
 .recRow .line1, .recRow .line2{ display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .recRow .line2{ font-size:11px; }
 .recRow .two{ display:flex; flex-direction:column; align-items:flex-end; line-height:1.25; }
+/* BL＋SS のセットの、1つの列に2行で並べた BeatLeader と ScoreSaber の値（recommend.js の srcLines）。頭の「BL」「SS」は列の幅に収まる小ささに */
+.srcLine{ white-space:nowrap; }
+.srcLine > i{ font-style:normal; font-weight:700; font-size:9px; color:var(--textmute); margin-right:3px; }
 button.linkBtn{ background:none; border:none; color:var(--accent-text); padding:0; font-size:12px; text-decoration:underline; }
 button.linkBtn:hover{ background:none; filter:brightness(1.3); }
 @container main (max-width: 1196px){   /* 1240px のウィンドウ − 左右の余白 */

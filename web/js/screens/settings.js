@@ -11,7 +11,7 @@ import { toast, reload } from '../main.js';
 import * as refresh from '../refresh.js';
 import * as sssetup from '../sssetup.js';
 import { choose as chooseBsDir } from '../bsdir.js';
-import { P, tabs as presetTabs, presetErr, difficultyControl, levelOf, levelName, archive, archiveErr, srcMark, SRC_NAMES, SS_HIDDEN, coolShared } from '../presets.js';
+import { P, tabs as presetTabs, presetErr, difficultyControl, levelOf, levelName, archive, archiveErr, srcText, srcName, srcOption, SRC_NAMES, SS_HIDDEN, coolShared } from '../presets.js';
 import * as scale from '../scale.js';
 import { coverButton } from '../cover.js';
 import { langControl } from '../langpack.js';
@@ -64,7 +64,7 @@ const LABELS = {
 const DESCS = {
   player_id: 'プレイリストを作る BeatLeader のプレイヤー。名前で探して選ぶと、国も合わせて設定し、すぐ取得を始めます。',
   ss_player_id: 'ScoreSaber のプレイリストも作る時の、ScoreSaber のプレイヤー。選ぶと、上の「更新」で BeatLeader と一緒に ScoreSaber からもデータを取ります（選んだ時もすぐ取得を始めます）。その後、セットごとの「データの取り先」で ScoreSaber を選んだセットが、ScoreSaber のデータでリストを作ります。「外す」と ScoreSaber は使いません（取ったデータは残ります）。',
-  source: 'このセットのリストを、どちらのランキングのデータで作るか。ScoreSaber は、上の「ScoreSaber のプレイヤー」を選ぶと使えます。★の目盛りが違う（同じ譜面でも★の数字が違います）ので、切り替えると★の範囲を切り替えた先のデータで入れ直します。ゲームの中のプレイリスト名の頭には [BL]・[SS] の印が付きます。',
+  source: 'このセットのリストを、どちらのランキングのデータで作るか。「BeatLeader＋ScoreSaber」は、両方でランクの曲だけから、両方の総PP が増える曲を選びます（★の範囲は BeatLeader の★で決めます）。ScoreSaber を使う2つは、上の「ScoreSaber のプレイヤー」を選ぶと使えます。★の目盛りが違う（同じ譜面でも★の数字が違います）ので、BeatLeader の★と ScoreSaber の★の間で切り替えると、★の範囲を切り替えた先のデータで入れ直します。ゲームの中のプレイリスト名の頭には [BL]・[SS]・[BL+SS] の印が付きます。',
   country: '国内順位と比較対象を数える国（2文字の国コード。日本は jp）。プレイヤーを選ぶと自動で合わせます。',
   target_country_rank: 'ホームの「目標まで」に出す順位。取得の時、この順位の人がいるページも取ります。小さく（上の順位に）するほど、目標までの PP の差は大きくなります。',
   ss_target_country_rank: 'ホームを ScoreSaber の表示にした時の「目標まで」に出す順位（BeatLeader の表示は上の「目標の国内順位」）。ScoreSaber の取得の時、この順位の人がいるページも取ります。小さく（上の順位に）するほど、目標までの PP の差は大きくなります。ScoreSaber のプレイヤーを選ぶと、その人の今の順位から自動で入れます。',
@@ -239,7 +239,7 @@ async function redraw(scrollTo){
   spy();
 }
 
-const isSs = () => S.values.source === 'ss';
+const isSs = () => S.values.source === 'ss';   // BL＋SS のセットは BeatLeader の推定を使うので、どの項目も効く
 
 function group([gid, gname, keys]){
   // ScoreSaber のセットでは効かない項目は出さない（値は残る。初期値に戻すのも出している項目だけ）
@@ -309,7 +309,7 @@ function reportDialog(){
     h('h2', {}, t('set.report.title', 'GitHub で不具合を報告します')),
     h('p', {}, t('set.report.login', 'GitHub の Issues（不具合の報告を受ける所）のページをブラウザで開きます。書き込むには GitHub のアカウントでのログインが要ります。ログインしていなければ、先に GitHub のログインの画面が出ます（アカウントは無料で作れます）。')),
     h('p', {}, t('set.report.body', '開くページには、このアプリの版と Windows の版を最初から入れてあります。起きたことと、その前にした操作を書いてください。')),
-    h('p', {class: 'mute small'}, t('set.report.log', '「ログのフォルダを開く」で開くフォルダの blnext.log を、書く欄にドラッグして添えてもらえると、原因を調べやすくなります（ログには BeatLeader に問い合わせた URL＝あなたのプレイヤー ID が入ります）。')),
+    h('p', {class: 'mute small'}, t('set.report.log', '「ログのフォルダを開く」で開くフォルダの blnext.log を、書く欄にドラッグして添えてもらえると、原因を調べやすくなります。ログには BeatLeader・ScoreSaber に問い合わせた URL（あなたやほかの人のプレイヤー ID と、プレイヤーを探した時に入れた名前）と、失敗した時はこのアプリのフォルダの場所が入ることがあります。')),
     h('div', {class: 'modalFoot'}, cancel,
       h('button', {class: 'reportLogs', onclick: () => openFixed('open/logs')}, t('set.about.logs', 'ログのフォルダを開く')),
       h('button', {class: 'primary reportGo', onclick: () => { close(); openFixed('update/open', {what: 'issues'}); }}, t('set.report.go', 'GitHub を開く'))));
@@ -337,7 +337,7 @@ function aboutCard(){
       // 報告のページ（版と Windows の版を入れた本文付き）とログのフォルダは serve.py が決める（issue_url・open/logs）
       h('div', {class: 'row', dataset: {key: 'about_report'}},
         h('div', {class: 'what'}, h('span', {class: 'lbl'}, t('set.about.report', '不具合の報告')),
-          h('div', {class: 'desc'}, t('set.about.reportDesc', '動かない・表示がおかしいなど困った時は、「不具合を報告」を押して GitHub の Issues に書いてください（GitHub のアカウントが要ります）。開くページには、このアプリの版と Windows の版を自動で入れてあります。起きたこと・その前にした操作・期待したことを書いてもらえると助かります。「ログのフォルダを開く」で開くフォルダの中のファイル（blnext.log）を添えてもらえると、原因を調べやすくなります。ログには BeatLeader に問い合わせた URL（あなたのプレイヤー ID）と、失敗した時はこのアプリのフォルダの場所が入ることがあります。'))),
+          h('div', {class: 'desc'}, t('set.about.reportDesc', '動かない・表示がおかしいなど困った時は、「不具合を報告」を押して GitHub の Issues に書いてください（GitHub のアカウントが要ります）。開くページには、このアプリの版と Windows の版を自動で入れてあります。起きたこと・その前にした操作・期待したことを書いてもらえると助かります。「ログのフォルダを開く」で開くフォルダの中のファイル（blnext.log）を添えてもらえると、原因を調べやすくなります。ログには BeatLeader・ScoreSaber に問い合わせた URL（あなたやほかの人のプレイヤー ID と、プレイヤーを探した時に入れた名前）と、失敗した時はこのアプリのフォルダの場所が入ることがあります。'))),
         h('div', {class: 'val'}, h('div', {class: 'ctl'},
           h('button', {class: 'reportIssue', onclick: reportDialog}, t('set.about.reportBtn', '不具合を報告')),
           h('button', {class: 'openLogs', onclick: () => openFixed('open/logs')}, t('set.about.logs', 'ログのフォルダを開く')))))));
@@ -377,11 +377,12 @@ function defaultOf(key){
 function row(key){
   const spec = S.spec[key], val = S.values[key];
   const label = h('label', {class: 'lbl', for: 'set_' + key}, t('set.k.' + key, LABELS[key] || key));
-  const desc = DESCS[key] ? h('div', {class: 'desc'}, t('set.d.' + key, DESCS[key])) : null;
+  const desc = DESCS[key] ? h('div', {class: 'desc'}, t('set.d.' + key, DESCS[key]), key === 'exclude_other_sets' && P.ss ? t('set.otherSetsBoth',
+    'データの取り先が「BeatLeader＋ScoreSaber」のセットは先に曲を選び、BeatLeader のセットと ScoreSaber のセットは、その曲も入れません。') : null) : null;
   const unit = UNITS[key] ? h('span', {class: 'unit'}, t('set.u.' + key, UNITS[key])) : null;
   const msg = h('div', {class: 'msg', id: 'msg_' + key});
   const def = h('div', {class: 'def'}, tf('set.default', '初期値: {v}', {v: showValue(key, defaultOf(key))}));
-  // プレイリスト名: ゲームの中では頭に取り先の印（[BL]・[SS]）が付くことを、その名前で見せる（serve.py の gameTitle＝sources.game_title）
+  // プレイリスト名: ゲームの中では頭に取り先の印（[BL]・[SS]・[BL+SS]）が付くことを、その名前で見せる（serve.py の gameTitle＝sources.game_title）
   const mark = key === 'playlist_title' ? h('div', {class: 'def titleMark', id: 'titleMark'}, titleMarkText(S.gameTitle)) : null;
   return h('div', {class: 'row', dataset: {key}},
     h('div', {class: 'what'}, label, desc, spec.cooldown ? coolShared(S.coolGroup, t('set.k.exclude_other_sets', LABELS.exclude_other_sets)) : null),
@@ -399,7 +400,7 @@ function syncCool(before){
 }
 
 const titleMarkText = name => tf('set.titleMark', 'ゲームの中の名前: {name}（頭に「{mark}」を必ず付けます）',
-  {name: name || '', mark: isSs() ? '[SS]' : '[BL]'});
+  {name: name || '', mark: '[' + srcText(S.values.source) + ']'});
 
 function showValue(key, v){
   if(key === 'ui_scale') return scale.label(v);
@@ -561,11 +562,11 @@ function ssPlayerControl(id, val){
   const results = h('div', {class: 'results ssResults'});
   const q = h('input', {type: 'text', class: 'mid', 'data-i18n-ph': 'set.ssSearchPh', placeholder: 'ScoreSaber の名前か ID',
     onkeydown: e => { if(e.key === 'Enter') find(q.value.trim()); }});
-  const nSs = S.presets.filter(p => p.values && p.values.source === 'ss').length;
+  const nSs = S.presets.filter(p => p.values && p.values.source !== 'bl').length;   // ScoreSaber・BL＋SS のセット
   let armed = null;
   const off = h('button', {class: 'small ssOff', disabled: !val, onclick: async () => {
-    if(nSs && !armed){   // ScoreSaber のセットがある時は2回押して外す（そのセットはリストを作れなくなる）
-      off.textContent = tf('set.ssOffConfirm', 'ScoreSaber のセットが {n} 個あります（リストを作れなくなります）。もう一度押すと外します', {n: nSs});
+    if(nSs && !armed){   // ScoreSaber を使うセットがある時は2回押して外す（そのセットはリストを作れなくなる）
+      off.textContent = tf('set.ssOffConfirm', 'ScoreSaber を使うセットが {n} 個あります（リストを作れなくなります）。もう一度押すと外します', {n: nSs});
       armed = setTimeout(() => { armed = null; off.textContent = t('set.ssOff', '外す'); }, 5000);
       return;
     }
@@ -619,16 +620,15 @@ function ssPlayerControl(id, val){
     results);
 }
 
-// データの取り先（セットごと）: BeatLeader / ScoreSaber。ScoreSaber のプレイヤーが無い時は ScoreSaber を選べず、選ぶ所へ案内する。
-// 切り替えると、サーバーが★の範囲を切り替えた先のデータで入れ直す（serve.py の _refill_stars）。隠す項目が変わるので描き直す
+// データの取り先（セットごと）: BeatLeader / ScoreSaber / BL＋SS。ScoreSaber のプレイヤーが無い時は ScoreSaber を使う2つを選べず、選ぶ所へ案内する。
+// 切り替えると、★の目盛りが変わる時はサーバーが★の範囲を切り替えた先のデータで入れ直す（serve.py の _refill_stars）。隠す項目が変わるので描き直す
 function sourceControl(id, val){
   const can = !!S.values.ss_player_id;
-  const opt = (v, label) => h('label', {class: 'chk srcOpt'},
-    h('input', {type: 'radio', name: 'set_source', id: v === 'bl' ? id : null, value: v, checked: v === val,
-      disabled: v === 'ss' && !can && val !== 'ss', onchange: () => setSource(v)}), srcMark(v), h('span', {}, label));
+  const opt = v => srcOption(v, {name: 'set_source', id: v === 'bl' ? id : null, checked: v === val, disabled: v !== 'bl' && !can && val !== v,
+    onchange: () => setSource(v)});
   return h('div', {class: 'srcBox'},
-    h('div', {class: 'srcOpts', role: 'radiogroup'}, opt('bl', SRC_NAMES.bl), opt('ss', SRC_NAMES.ss)),
-    can ? null : h('div', {class: 'mute small srcNeed'}, t('set.srcNeed', 'ScoreSaber を選ぶには、先に'),
+    h('div', {class: 'srcOpts', role: 'radiogroup'}, ['bl', 'ss', 'both'].map(opt)),
+    can ? null : h('div', {class: 'mute small srcNeed'}, t('set.srcNeed', 'ScoreSaber を使うには、先に'),
       h('button', {class: 'small linkBtn', onclick: () => { const el = document.querySelector('.row[data-key="ss_player_id"]'); if(el) el.scrollIntoView({block: 'center'}); }},
         t('set.srcNeedLink', '「ScoreSaber のプレイヤー」')),
       t('set.srcNeed2', 'を選んでください（全部のセットで共通の「基本」）。')));
@@ -637,7 +637,7 @@ function sourceControl(id, val){
 async function setSource(v){
   const r = await api('settings/save', {changes: {source: v}, preset: S.preset});
   if(!r.ok){ toast(errText(r.error), 'err'); await redraw(); return; }
-  const st = r.stars || {}, name = SRC_NAMES[v];
+  const st = r.stars || {}, name = srcName(v);
   const star = x => x ? '★' + x : t('set.srcAuto', '自動');
   toast(st.kept ? tf('set.srcDone', '{name} に切り替えました。', {name})
     : st.level ? tf('set.srcStars', '{name} に切り替えました。★の範囲を {name} の★で入れ直しました（{lo}〜{hi}）。', {name, lo: star(st.min), hi: st.max ? '★' + st.max : t('set.srcNoMax', '上限なし')})

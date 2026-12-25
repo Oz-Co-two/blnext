@@ -10,8 +10,8 @@
 #  - 1人分・1段階ごとに保存する（途中でやめても残る）。取得の回は ScoreSaber の DB の player_snapshots.run_at（BeatLeader とは別に数える）
 #  - ScoreSaber には挑戦の記録・統計の公開の設定・FC の精度・acc/pass/tech のレーティングが無いので取らない（リプレイは ScoreSaber のページで見るだけ＝my_replay.py。JD は読まない）
 #  - ランク譜面: 増えた・外れた譜面は、全曲データとの違いが変わったら、変わった曲だけ1曲ずつ取って直す（_fetch_songs）。曲が多い・取れない時・初回・
-#    30日ごとは一覧を全部。全曲データの ScoreSaber の★は前の枠の物なので見ず、★の付け直しは自分の PP の上位の譜面の★で、全曲データに載らない
-#    増減はランク譜面の数で気づく（_watch・_gap）
+#    30日ごとは一覧を全部。全曲データの ScoreSaber の★は前の枠の物なので見ず、★の付け直しは新しいランク譜面（★の帯ごと）と自分の PP の上位の
+#    譜面の★で、全曲データに載らない増減はランク譜面の数で気づく（_watch・_gap）
 #  - 自分のスコア: 初回（とプレイヤーを変えた時・譜面の★が変わった時・ランク譜面が増えた時）は PP の高い順に全部（ランクの物だけ残す）、2回目からは
 #    前回より後のスコアだけ（API の from。BeatLeader の lastTryTime と違い、ScoreSaber には自己ベストを伸ばした時のスコアしか無い）
 #  - 比較対象: 取っていない人は全部、ランクのスコアが変わった（総ランクスコアが変わった）人は前回より後の分だけ取り足す。
@@ -34,9 +34,12 @@ log = logging.getLogger('bln.ss')
 
 MAPS_INTERVAL = 20 * 3600       # refresh.py と同じ（全曲データで確かめるのは1日1回まで）
 MAPS_FALLBACK = 7 * 86400       # 同じ（全曲データが取れない・古い間の間隔）
-# 変化が無くても一覧を全部取る間隔（BeatLeader と同じ）。全曲データには PPv3 の★が無く、自分の上位に無い譜面だけの★の付け直しは _watch では
+# 変化が無くても一覧を全部取る間隔（BeatLeader と同じ）。全曲データには PPv3 の★が無く、_watch が見るページに無い譜面だけの★の付け直しは
 # 分からないため（PPv3 の前は、★も全曲データで分かったので 90日だった）
 MAPS_MAX_AGE = 30 * 86400
+# _watch が新しい譜面の★を見る帯（★の下限, 上限）。帯ごとに1ページ。★の付け直しは新しい譜面に多く（古い譜面だけのページでは変化が無いことがある）、
+# 絞らないと新しい譜面は★11 以上ばかりなので、低い帯も分けて見る。最初は必ず絞らない物（ランク譜面の数をその応答から読む）
+WATCH_STARS = ((None, None), (None, 7), (7, 10))
 TRY_MARGIN = 3600               # 前回より後のスコアを取る時の重なり（秒）
 MAX_PAGES = 200
 MISMATCH_TOL, MISMATCH_SHARE, MISMATCH_MIN_COMPARED = 0.5, 0.1, 10   # refresh.py と同じ（式と API の PP のずれの見張り）
@@ -275,8 +278,8 @@ class SSRefresh:
 
     def _update_maps(self, run_at):
         """ランク譜面を取るかを決めて取る。1日1回、全曲データのランクの譜面の集合と手元を比べ、違いが前に取った時から変わったら、変わった曲だけ取る
-        （_fetch_songs）。その後の手元が、ランク譜面の数・自分の PP の上位の譜面の★（_watch）と合わない時・初回・MAPS_MAX_AGE たった時・全曲データが
-        使えないまま MAPS_FALLBACK たった時・曲だけでは取れない時は一覧を全部（_fetch_maps）。この回に枠を切り替えて一覧を取った時は、比べる元を
+        （_fetch_songs）。その後の手元が、ランク譜面の数・新しい譜面と自分の PP の上位の譜面の★（_watch）と合わない時・初回・MAPS_MAX_AGE たった時・
+        全曲データが使えないまま MAPS_FALLBACK たった時・曲だけでは取れない時は一覧を全部（_fetch_maps）。この回に枠を切り替えて一覧を取った時は、比べる元を
         覚えるだけ。返り値は、自分のスコアを全部取り直すか（_save_maps）"""
         st = self.store
         last = int(st.meta('maps_fetched_at') or 0)
@@ -346,12 +349,14 @@ class SSRefresh:
         return sorted({x[1] for x in self._set_diff(ranked) if tuple(x) not in seen})
 
     def _watch(self):
-        """PPv3 の枠だけの変化に気づくための2つを聞く → (ランク譜面の数, 自分の PP の上位1ページの譜面の {ID: ★})。全曲データには PPv3 の★が無く、
-        載るのも遅れうるため。聞けなければ (None, {})（次に確かめた時に）"""
+        """PPv3 の枠だけの変化に気づくために、新しいランク譜面を★の帯ごとに1ページ（WATCH_STARS）と、自分の PP の上位1ページを聞く →
+        (ランク譜面の数, その譜面の {ID: ★})。全曲データには PPv3 の★が無く、載るのも遅れうるため。どれかが聞けなければ (None, {})（次に
+        確かめた時に）"""
         try:
-            total = ss.ranked_count(self.c)
+            pages = [ss.newest_ranked(self.c, lo, hi) for lo, hi in WATCH_STARS]
             got, _total = ss.scores_page(self.c, self.pid, 1, 'top')
-            return total, {lb['leaderboard_id']: lb['stars'] for _, lb in got if lb['status'] == 3}
+            rows = [r for page, _n in pages for r in page] + [lb for _, lb in got if lb['status'] == 3]
+            return pages[0][1], {r['leaderboard_id']: r['stars'] for r in rows}   # 数は絞らない応答の物（ほかは絞った後の数）
         except NetError as e:
             if isinstance(e, Cancelled):
                 raise

@@ -6,7 +6,9 @@
 // 出力は3通り: Beat Saber に書き込む／BSManager などのワンクリックで入れる／ファイルに保存（どれも振り返りに数える）
 // ScoreSaber のセット（R.source が 'ss'。2026-12-09）は、BeatLeader にしか無い物（JD・RT・pass/acc/tech・クリアの見込み・
 // 未クリア・統計の公開の警告など）を出さず、譜面のページは ScoreSaber の物を開く（open/scoresaber）。
-// 自分のリプレイは、どちらのセットでも BeatLeader と ScoreSaber の両方のボタンを出す（replays.js）
+// 自分のリプレイは、どちらのセットでも BeatLeader と ScoreSaber の両方のボタンを出す（replays.js）。
+// BL＋SS のセット（R.source が 'both'。2026-12-20）は BeatLeader のセットと同じ物を出し、★・増える総PP・国内順位に ScoreSaber の分
+// （曲の ss・まとめの summary.ss。core/estimate/both.py）を2行目に足す。曲の譜面の ID は BeatLeader の物（mapSource）
 // 課題曲リストのタブを開いている時（P.openPractice）は、タブの並び・右のボタン・枠・出力の欄はここの物を使い、中身は practice.js が出す
 // リストは作った時のまま（serve.py の「おすすめ」）。データを取り直して変わる時は上に知らせ、「作り直す」を押した時だけ入れ替える。
 // 条件を変える・外す・固定などの操作をした時は、その場で今のデータで作り直す
@@ -18,7 +20,7 @@ import { toast } from '../main.js';
 import * as refresh from '../refresh.js';
 import { choose as chooseBsDir } from '../bsdir.js';
 import { P, load as loadPresets, tabs as presetTabs, current as currentPreset, difficultyControl, difficultySetButton,
-  inGroup, rebuildDialog, coolShared, showMarks, presetErr } from '../presets.js';
+  inGroup, rebuildDialog, coolShared, showMarks, srcText, mapSource, presetErr } from '../presets.js';
 import { coverButton } from '../cover.js';
 import { roughText, warnPrivate } from '../stats.js';
 import * as replays from '../replays.js';
@@ -39,7 +41,8 @@ let BUSY = null;
 let rebuilt = 0;                   // 作り直しが終わった回数（画面を開く途中で終わったら、リストを読み直す）
 
 const CLEAR_SHOW = 0.95;   // 一覧の行に「クリア n%」を出すのは、クリアできる見込みがこれより低い曲だけ
-// 推定の印（core/estimate/recommend.py の flags）。cleared1・cleared3 の値は recommend.py の CLEAR_DAY_* と、pb の「真ん中」は R4_PB_WEIGHT と同じ。
+// 推定の印（core/estimate/recommend.py の flags）。cleared1・cleared3 の値は recommend.py の CLEAR_DAY_* と、pb の「真ん中」は R4_PB_WEIGHT と、
+// old の日数と % は OLD_PB_*（210日 ＝ OLD_PB_DAYS + OLD_PB_SPAN）と同じ。
 // beyond・pass・tech・cap は数値を入れて adjustNotes が出す（pass・tech・cap のここの文は数値を出せない時の言い方）
 const FLAGS = {
   pb: '推定を前の自己ベストとの真ん中に寄せた（似ている人と混ぜて縮めた分や、ミスの上乗せで高くなりすぎた分を戻すため。あなたの再プレイの記録では、真ん中に寄せた方が当たっていた）',
@@ -51,6 +54,7 @@ const FLAGS = {
   pass: 'pass が高い（あなたの結果が無い曲は、pass が高いほど推定を下げています）',
   tech: 'tech が高い（あなたの記録では、tech の高い曲は★の割に精度が低いので、あなたの結果が無い曲は tech が高いほど推定を下げています）',
   cleared1: 'この譜面をクリアした日はまだ1日だけ（初めてクリアした後は次に伸びやすいので、推定のミスを 9% 減らした。精度 89% の曲で +1%、100% に近いほど小さい）',
+  old: '自己ベストが60日以上前で、クリアした日が1日だけ（こういう曲は、今ならもっと出せることが多い。推定を前の自己ベストには寄せず、古いほど少し上げた。210日以上前なら推定のミスを 10% 減らす。精度 89% の曲で +1.1%）',
   cleared3: 'この譜面をクリアした日が3日以上ある（自己ベストは何度も遊んだ中の一番なので、次に遊んだ日の一番は届きにくい。推定のミスを 9% 増やした。精度 89% の曲で −1%）',
 };
 // BeatSaver のタグのうち、譜面の傾向を表す物（ほかは曲のジャンル）
@@ -73,12 +77,13 @@ const exportErr = code => t('rec.exErr.' + code, EXPORT_ERR[code] || tf('rec.exE
 // 利用者の操作の成功の時だけ呼ぶ（条件の変更での自動の作り直し・外す／固定などの一覧の操作・失敗の時は呼ばない）。
 // BeatLeader の統計の話なので、ScoreSaber のセットだけの操作では出さない（all: 全部のセットの操作＝BeatLeader のセットが1つでもあれば出す）
 const isSs = () => !!R && R.source === 'ss';
+const isBoth = () => !!R && R.source === 'both';
 const warnStats = (all = false) => {
   if(all ? !P.list.some(p => p.source !== 'ss') : (currentPreset() || {}).source === 'ss') return;
   warnPrivate(() => { CTX.status.statsPrivate = false; refresh.start(); });
 };
 // ScoreSaber のセットでは出さない印（BeatLeader にしか無いデータの物。作られないはずだが、念のため）
-const BL_ONLY_FLAGS = new Set(['fc', 'stall', 'pass', 'tech', 'cleared1', 'cleared3', 'nf']);
+const BL_ONLY_FLAGS = new Set(['fc', 'stall', 'pass', 'tech', 'cleared1', 'cleared3', 'old', 'nf']);
 
 // 一覧の列。key は並べ替えに使う項目（null は並べ替えない。kind は区分の順）。first は最初に押した時の向き（-1＝大きい順）
 const COLS = [
@@ -100,6 +105,14 @@ const COLS = [
   {key: null, label: ''},
 ];
 
+// BL＋SS のセットの、見出しの説明に足す文（並べ替えはどの列も BeatLeader の値で）
+const BOTH_TIPS = {
+  stars: () => t('rec.bothTip.stars', '上の BL が BeatLeader の★、下の SS が ScoreSaber の★。並べ替えは BeatLeader の★で'),
+  est_pp: () => t('rec.bothTip.pp', 'この列は BeatLeader の PP（ScoreSaber の PP は曲を開くと出ます）'),
+  gain: () => t('rec.bothTip.gain', '上の BL が BeatLeader の総PP、下の SS が ScoreSaber の総PP の増え。両方で増える曲ほど先に選びます（2つを掛け合わせて比べます）。並べ替えは BeatLeader の増えで'),
+  rank_up: () => t('rec.bothTip.rank', '上の BL が BeatLeader の国内順位、下の SS が ScoreSaber の国内順位'),
+};
+
 export async function render(m, ctx){
   main = m; CTX = ctx;
   await loadPresets();
@@ -114,13 +127,16 @@ export async function render(m, ctx){
   COVER = c.ok ? c.dataUrl : null;
   if(!r.ok || !r.hasData){
     // セットが2つ以上ならタブも出す（ScoreSaber のセットだけデータが無い時に、ほかのセットへ移れるように）
-    const ss = r.ok && r.source === 'ss';
+    const ss = r.ok && r.source === 'ss', both = r.ok && r.source === 'both';
     main.append(P.list.length > 1 || P.practice.length ? presetTabs(repick, null, true, true) : '',
       h('section', {class: 'card empty'},
-        h('h2', {}, ss ? t('rec.noDataSs', 'まだ ScoreSaber のリストを作れません') : t('rec.noData', 'まだリストを作れません')),
+        h('h2', {}, ss ? t('rec.noDataSs', 'まだ ScoreSaber のリストを作れません') : both ? t('rec.noDataBoth', 'まだ BeatLeader＋ScoreSaber のリストを作れません')
+          : t('rec.noData', 'まだリストを作れません')),
         h('p', {class: 'mute'}, refresh.running() ? t('rec.loading', 'データを取得しています。終わると自動で表示します。')
           : ss && !P.ss ? t('rec.noSsPlayer', 'このセットは ScoreSaber のデータで作ります。設定の「ScoreSaber のプレイヤー」を選んでください（BeatLeader に戻すのは、設定のこのセットの「データの取り先」で）。')
           : ss ? t('rec.noSsData', 'このセットは ScoreSaber のデータで作ります。上の「更新」で ScoreSaber のデータを取得してください。')
+          : both && !P.ss ? t('rec.noBothPlayer', 'このセットは BeatLeader と ScoreSaber の両方のデータで作ります。設定の「ScoreSaber のプレイヤー」を選んでください（BeatLeader だけにするのは、設定のこのセットの「データの取り先」で）。')
+          : both ? t('rec.noBothData', 'このセットは BeatLeader と ScoreSaber の両方のデータで作ります。上の「更新」で両方のデータを取得してください。')
           : t('rec.noDataHint', 'プレイヤーを設定し、データを取得してください。'))));
     R = null;
     return;
@@ -305,10 +321,10 @@ const RA_NAMES_MAX = 80;   // 作れたセットの名前を全部並べるの�
 /** 全部のセットを作り直した結果の一言: 作った数と作り方（交互に選んだ・個別）、作れなかったセットの名前と理由 */
 function rebuiltAllText(r){
   const find = id => P.list.find(p => p.id === id) || r.failed.find(x => x.preset === id);
-  // 名前は取り先ごとにまとめ、ScoreSaber を使う時だけ頭に [BL]・[SS]（取り先が違えば同じ名前のセットがあってよい）
-  const names = ids => ['bl', 'ss'].map(src => {
-    const xs = ids.map(find).filter(p => p && (p.source === 'ss' ? 'ss' : 'bl') === src).map(p => p.name);
-    return xs.length ? (showMarks() ? `[${src.toUpperCase()}] ` : '') + xs.join(t('ui.sep', '・')) : '';
+  // 名前は取り先ごとにまとめ、ScoreSaber を使う時だけ頭に [BL+SS]・[BL]・[SS]（取り先が違えば同じ名前のセットがあってよい。並びは作る順）
+  const names = ids => ['both', 'bl', 'ss'].map(src => {
+    const xs = ids.map(find).filter(p => p && (p.source || 'bl') === src).map(p => p.name);
+    return xs.length ? (showMarks() ? `[${srcText(src)}] ` : '') + xs.join(t('ui.sep', '・')) : '';
   }).filter(Boolean).join(' ');
   const drafted = Object.values(r.groups).flat(), n = drafted.length + r.single.length;
   const long = (names(drafted) + names(r.single)).length > RA_NAMES_MAX;
@@ -332,7 +348,7 @@ function summary(){
       // 押すと画像を選ぶ小さな画面（cover.js。色違い・ファイルから読み込む）。変えたらその場で絵を差し替える
       coverButton({src: COVER, preset: P.active, name: (currentPreset() || {}).name || '', onChange: url => { COVER = url; }}),
       h('div', {class: 'sumTitle'},
-        // ゲームの中の名前（頭に [BL]・[SS] の印。書き出す時と同じ＝serve.py の gameTitle）
+        // ゲームの中の名前（頭に [BL]・[SS]・[BL+SS] の印。書き出す時と同じ＝serve.py の gameTitle）
         h('div', {class: 'plTitle', title: R.gameTitle || ''}, R.gameTitle || ''),
         h('div', {class: 'mute small'}, counts()),
         R.short ? h('div', {class: 'warnText small'}, tf('rec.short', '候補が足りないため {n} 曲少なくなっています', {n: R.short})) : null,
@@ -342,12 +358,21 @@ function summary(){
         oldSummary() ? h('div', {class: 'mute small'}, t('rec.ifAll', '全部取れた場合の総PP（有効PP）'))
           : h('div', {class: 'mute small', title: t('rec.expectTip', 'このリストで増える総PP の見込み: 曲ごとの「クリアできる見込み × 増える総PP の平均」の合計')},
             t('rec.expect', '増える総PP（有効PP）の見込み')),
-        h('div', {class: 'sumBig'}, '+' + fmt(sm.gain, 2), h('span', {class: 'unitBig'}, ' PP')),
-        h('div', {class: 'mute'}, tf('rec.rankTo', '国内 #{a} → #{b}', {a: fmt(sm.rank), b: fmt(sm.newRank)}),
-          sm.passed ? ' ' + tf('rec.passN', '（{n}人を抜く）', {n: sm.passed}) : ''),
+        sm.ss ? h('div', {class: 'sumBoth'}, sumSide(sm, 'bl'), sumSide(sm.ss, 'ss')) : sumSide(sm),   // BL＋SS のセットは両方を並べる
         roughText(R) ? h('div', {class: 'mute small recRough'}, roughText(R)) : null)),
     outRow(setOut()));
 }
+
+/** まとめの見込みの数字と国内順位の動き（x は summary か summary.ss。src は BL＋SS のセットで頭に付ける印） */
+const sumSide = (x, src = null) => h('div', {class: 'sumSide', dataset: src ? {source: src} : {}},
+  h('div', {class: 'sumBig'}, src ? srcTag(src) : null, '+' + fmt(x.gain, 2), h('span', {class: 'unitBig'}, ' PP')),
+  h('div', {class: 'mute'}, tf('rec.rankTo', '国内 #{a} → #{b}', {a: fmt(x.rank), b: fmt(x.newRank)}),
+    x.passed ? ' ' + tf('rec.passN', '（{n}人を抜く）', {n: x.passed}) : ''));
+/** 値の頭の「BL」「SS」の印（どちらの値か。セットの印＝presets.js の srcMark と同じ見た目で、説明は付けない） */
+const srcTag = src => h('span', {class: 'srcMark ' + src}, srcText(src));
+/** 一覧の列の中に、BeatLeader の値 a と ScoreSaber の値 b を2行で並べる（BL＋SS のセットだけ） */
+const srcLines = (a, b, cls = '') => [['bl', a], ['ss', b]].map(([src, v]) => h('span', {class: ('srcLine ' + cls).trim(), dataset: {source: src}},
+  h('i', {}, srcText(src)), v));
 
 // ---- 出力の欄と3つのボタン（開いているセットも、課題曲リストも） ----
 /** 開いているセットの出力の仕方（課題曲リストは practice.js が同じ形で渡す）: 呼ぶ API と送る物・exe 版の「名前を付けて保存」に渡す物
@@ -463,7 +488,8 @@ async function setOrder(ids){
 function head(sortable){
   // 印を出すのは、今の並びが最後に押した見出しの順のままの時だけ（その後に動かした・作り直した時は出さない）
   const marked = sortable && sortKey && sortedIds(sortKey, sortDir).join('\n') === idsOf(R.items).join('\n') ? sortKey : null;
-  const cols = COLS.map(c => ({...c, label: c.i18n ? t(c.i18n, c.label) : c.label, tip: c.tip ? t(c.i18n + 'Tip', c.tip) : null}));
+  const cols = COLS.map(c => ({...c, label: c.i18n ? t(c.i18n, c.label) : c.label,
+    tip: c.tip ? t(c.i18n + 'Tip', c.tip) + (isBoth() && BOTH_TIPS[c.key] ? '\n' + BOTH_TIPS[c.key]() : '') : null}));
   return headRow(cols, {marked, dir: sortDir, onSort: !sortable ? null : (key, on) => {
     sortDir = on ? -sortDir : COLS.find(c => c.key === key).first;
     sortKey = key;
@@ -507,12 +533,14 @@ function sections(items){
 
 function toggle(id){
   if(open.delete(id)) return;
-  replays.again({source: R.source, id});   // 自分のリプレイを前に確かめられなかった時は、もう一度確かめる
+  replays.again({source: mapSource(R.source), id});   // 自分のリプレイを前に確かめられなかった時は、もう一度確かめる
   open.add(id);
 }
 
+const rankUp = n => n ? tf('rec.rankUp', '+{n}位', {n}) : '—';
+
 function row(c, runner){
-  const id = c.leaderboard_id;
+  const id = c.leaderboard_id, ss = c.ss;   // ss: BL＋SS のセットの ScoreSaber の分
   const r = h('div', {class: 'recRow' + (sel === id ? ' sel' : '') + (c.pinned ? ' pinned' : ''), dataset: {id},
     onclick: e => { if(e.target.closest('button')) return; sel = id; toggle(id); draw(); }},
     badge(c),
@@ -523,7 +551,7 @@ function row(c, runner){
       h('span', {class: 'line1'}, h('span', {class: 'songName'}, c.song || id), ' ', h('span', {class: 'mute'}, diffName(c.difficulty)),
         c.mode !== 'Standard' ? h('span', {class: 'mute'}, ' ' + c.mode) : null),
       h('span', {class: 'line2 mute'}, featLine(c, feat)))),
-    h('span', {class: 'num two'}, h('span', {}, fmt(c.stars, 2)),
+    h('span', {class: 'num two'}, ss ? srcLines(fmt(c.stars, 2), fmt(ss.stars, 2)) : h('span', {}, fmt(c.stars, 2)),
       c.pass_rating != null ? feat('pass', c.pass_rating, 'pass ' + fmt(c.pass_rating, 1), 'small') : null),
     h('span', {class: 'num'}, mmss(c.duration)),
     h('span', {class: 'num two', title: c.best_time ? tf('rec.bestAtTip', '自己ベストは {d}', {d: dateDays(c.best_time)}) : null},
@@ -533,11 +561,11 @@ function row(c, runner){
       h('span', {}, h('span', {class: 'mute small'}, t('rec.ppEst', '推定')), ' ', fmt(c.est_pp, 1)),
       c.best_pp == null ? null : h('span', {class: 'mute small'}, tf('rec.ppNow', '今 {v}', {v: fmt(c.best_pp, 1)}))),
     h('span', {class: 'num two', title: gainTip(c)},
-      h('span', {class: 'strong'}, '+' + fmt(c.gain, 2)),
+      ss ? srcLines('+' + fmt(c.gain, 2), '+' + fmt(ss.gain, 2), 'strong') : h('span', {class: 'strong'}, '+' + fmt(c.gain, 2)),
       c.p_up != null ? h('span', {class: 'small mute'}, tf('rec.upShort', '超える {p}%', {p: fmt(100 * c.p_up)})) : null,
       c.clear != null && c.clear < CLEAR_SHOW ? h('span', {class: 'small ' + (c.clear < 0.5 ? 'clearLow' : 'mute')},
         tf('rec.clearShort', 'クリア {p}%', {p: fmt(100 * c.clear)})) : null),
-    h('span', {class: 'num'}, c.rank_up ? tf('rec.rankUp', '+{n}位', {n: c.rank_up}) : '—'),
+    ss ? h('span', {class: 'num two'}, srcLines(rankUp(c.rank_up), rankUp(ss.rank_up))) : h('span', {class: 'num'}, rankUp(c.rank_up)),
     confBar(c.confidence),
     runner
       ? h('span', {class: 'acts'}, h('button', {class: 'small', onclick: () => swapIn(id)}, t('rec.swapIn', '入れ替える')))
@@ -612,10 +640,11 @@ function mapInfo(c){
     style.length || genre.length ? h('div', {}, h('span', {class: 'mute'}, t('rec.tags', '傾向') + ': '),
       style.join(t('ui.sep', '・')), genre.length ? h('span', {class: 'mute'}, (style.length ? t('ui.lparen', '（') : '') + genre.join(', ') + (style.length ? t('ui.rparen', '）') : '')) : null) : null,
     yours.length ? h('div', {class: 'mute small'}, tf('rec.yourRange', 'あなたがクリアしてきた曲の95%: {v}', {v: yours.join(t('ui.sep', '・'))})) : null,
-    replays.replayLine({source: R.source, id: c.leaderboard_id, ss: !!P.ss}),
-    h('div', {class: 'btnRow'}, ss
-      ? h('button', {class: 'small ssLb', onclick: () => openSS(c.leaderboard_id)}, t('rec.openSsLb', 'ScoreSaber でこの譜面のランキングを見る'))
-      : h('button', {class: 'small', onclick: () => openBL(c.leaderboard_id)}, t('rec.openLb', 'BeatLeader でこの譜面のランキングを見る'))));
+    replays.replayLine({source: mapSource(R.source), id: c.leaderboard_id, ss: !!P.ss}),
+    h('div', {class: 'btnRow'},
+      ss ? null : h('button', {class: 'small blLb', onclick: () => openBL(c.leaderboard_id)}, t('rec.openLb', 'BeatLeader でこの譜面のランキングを見る')),
+      ss || c.ss ? h('button', {class: 'small ssLb', onclick: () => openSS(c.ss ? c.ss.id : c.leaderboard_id)},
+        t('rec.openSsLb', 'ScoreSaber でこの譜面のランキングを見る')) : null));
 }
 
 async function openSS(id){
@@ -758,8 +787,8 @@ function reasons(c){
     h('span', {class: 'name'}, x.name), ' ', h('span', {class: 'num'}, pct(x.acc)),
     h('span', {class: 'mute num'}, tf('rec.refRes', '（その人の実力より {v}）', {v: (x.residual >= 0 ? '+' : '') + fmt(100 * x.residual, 2) + '%'})),
     x.mods ? h('span', {class: 'mute'}, ' ' + x.mods) : null));
-  // 曲線と混ぜた値のほかに直した分（R1 ミスの上乗せ・R2 pass・R3 クリアした日の数・R5 tech・R4 前の自己ベスト・精度の上限。recommend.py）があるか
-  const adjusted = (c.flags || []).some(f => ['fc', 'pass', 'cleared1', 'cleared3', 'tech', 'pb', 'cap'].includes(f));
+  // 曲線と混ぜた値のほかに直した分（R1 ミスの上乗せ・R2 pass・R3 クリアした日の数・R5 tech・R4 前の自己ベスト・R6 昔の自己ベスト・精度の上限。recommend.py）があるか
+  const adjusted = (c.flags || []).some(f => ['fc', 'pass', 'cleared1', 'cleared3', 'tech', 'pb', 'old', 'cap'].includes(f));
   return h('div', {class: 'reasons'},
     bestInfo(c) || triedInfo(c),
     h('div', {}, tf('rec.why1', '★{s} の時のあなたのいつもの精度は {b}。似ている人 {n} 人の結果{self}を混ぜて{adj} {e} と推定。', {
@@ -769,7 +798,7 @@ function reasons(c){
     starScale(c) !== 1 ? h('div', {class: 'mute small'}, tf('rec.starScale',
       '{m} の★は、あなたの記録ではいつもの曲線より精度が出やすいので、×{k} した★{x} で曲線を読んでいます。', {
         m: c.mode, k: fmt(starScale(c), 2), x: fmt(c.stars * starScale(c), 2)})) : null,
-    h('div', {}, gainWhy(c)),
+    c.ss ? [h('div', {}, srcTag('bl'), gainWhy(c)), h('div', {class: 'ssWhy'}, srcTag('ss'), ssWhy(c))] : h('div', {}, gainWhy(c)),
     (c.flags || []).filter(f => !['beyond', 'pass', 'tech', 'cap'].includes(f) && !(isSs() && BL_ONLY_FLAGS.has(f)))
       .map(f => h('div', {class: 'flag'}, '• ', t('rec.flag.' + f, FLAGS[f] || f))),
     adjustNotes(c),
@@ -793,6 +822,19 @@ function gainWhy(c){
       ...v, p: fmt(100 * c.p_up), u: fmt(c.gain_up, 2)});
   }
   return tf('rec.why2spread', 'この曲の PP は推定 {e}。取れる精度は推定のまわりでぶれる（あなたの記録から）ので、そのぶれの中で平均すると総PP（有効PP）は +{g} 増える（クリアした時）。', v);
+}
+
+// BL＋SS のセットの、ScoreSaber の分の説明（推定精度とぶれは BeatLeader の推定と同じ。both.py）
+function ssWhy(c){
+  const x = c.ss, v = {s: fmt(x.stars, 2), a: pct(x.best_acc), b: fmt(x.best_pp, 2), e: fmt(x.est_pp, 2), g: fmt(x.gain, 2)};
+  if(x.p_up === 0 && c.acc_cap && x.best_acc != null && x.best_acc >= c.acc_cap.acc){
+    return tf('rec.ssWhyCap', 'ScoreSaber では★{s}。この曲の PP は 自己ベスト {b}（{a}）。自己ベストが精度の上限（下の •）以上なので、増える総PP は 0 とみています。', v);
+  }
+  if(x.p_up != null){
+    return tf('rec.ssWhyUp', 'ScoreSaber では★{s}。この曲の PP は 自己ベスト {b}（{a}）、推定精度の時 {e}。自己ベストを超える見込みは {p}%、超えた時は総PP が平均 +{u} 増える。平均すると +{g}。', {
+      ...v, p: fmt(100 * x.p_up), u: fmt(x.gain_up, 2)});
+  }
+  return tf('rec.ssWhyNew', 'ScoreSaber では★{s}。この曲の PP は推定 {e}。取れる精度のぶれの中で平均すると、総PP は +{g} 増える（クリアした時）。', v);
 }
 
 function runners(){
@@ -892,6 +934,7 @@ function conditions(){
     item('star_min', t('rec.c.stars', '★の範囲'),
       h('span', {class: 'condCtl starRange'}, h('span', {class: 'mute small'}, '★'), starNum('star_min'),
         h('span', {class: 'mute small'}, t('rec.c.starTo', '〜 ★')), starNum('star_max'), h('span', {class: 'mute small'}, t('rec.c.starsUnit', '下限は0で自動・上限は0で無効'))),
+      isBoth() ? hint(t('rec.c.starsBoth', 'BeatLeader の★で見ます')) : null,
       starAutoHint(f.starMinAuto),
       f.starOut ? hint(tf('rec.c.starOut', '範囲の外で外した曲: {n}', {n: f.starOut})) : null,
       f.starTopOut ? hint(tf('rec.c.starTopOut', 'あなたがクリアしてきた★の一番上（★{x}）より上で外した未プレイの曲: {n}', {x: fmt(f.starTop, 2), n: f.starTopOut})) : null,

@@ -15,6 +15,7 @@
 - BeatLeader の設定の画面の画像（web/guide/bl-public-history.png）はここでは作らない（stats.js の howTo の説明）。
 - ホームのプロフィールのカード（home-card.webp。カードと数字のタイル）は、一番新しい出力を1回目の取得の時刻にして（tests/e2e の since_export と同じ）
   「前回の出力から」の差が出る形で撮る。出力の記録を足すので、振り返りの画像の後に撮る。
+  前回からの変化（home-changes.webp）も、「抜いた人」「抜かれた人」がふだんの「前回の出力から」になるよう、その後に撮る（2026-12-25）。
 - 曲を開いた画像（rec-open.webp）の曲は「手元にある曲」にして、曲の画像に ▶ を出す（作り物の曲のフォルダを置くので、ホームの画像の後に撮る）。
 - 課題曲リストの画像（practice.webp）は、作り物の課題曲リストを1つ作り、タブの並び・今回のプレイリスト・集めた曲の頭・選び方の欄が1枚に入る幅（WIDE）で撮る。
   1曲に難易度がいくつもある譜面を足す（tests/_lib/practicedata.py の more_diffs）ので、ほかの BeatLeader の画像の後に撮る。
@@ -135,8 +136,8 @@ SHOTS = [
     # (ファイル名, 画面, 準備の JS, 部品（字か、今の言語で字を作る関数）, 高さの上限[, 開く前の準備（Python。app を受ける）])
     ('rec.webp', 'recommend', None, "document.querySelector('.recMain')", 640),
     ('home-review.webp', 'home', None, lambda: CARD('home.review', '前回のプレイリストの結果'), 520),
-    ('home-changes.webp', 'home', None, lambda: CARD('home.changes', '前回からの変化'), 400),
     ('home-card.webp', 'home', None, "document.querySelector('.homeTop')", 400, since_export),   # 出力の記録を足すので振り返りの後
+    ('home-changes.webp', 'home', None, lambda: CARD('home.changes', '前回からの変化'), 400),   # 「抜いた人」「抜かれた人」が「前回の出力から」になるよう、since_export の後
     ('rec-open.webp', 'recommend', REC_OPEN, "document.querySelectorAll('.recList .recItem')[1]", 620, local_songs),   # 手元の曲を足すのでホームの後
     ('practice.webp', 'recommend', PRACTICE, "document.getElementById('practiceShot')", 715, practice),   # 譜面を足すのでほかの BeatLeader の画像の後
     ('ss-home.webp', 'home', SS_TOP, "document.getElementById('ssShot')", 400, ss_home),   # 設定を変えるので最後

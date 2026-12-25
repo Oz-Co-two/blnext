@@ -9,6 +9,7 @@ from core import app_update, langpack, launch, logs, practice, practice_collect,
 from core import local_songs
 from core.estimate.assemble import RUNNERS_UP, assemble, auto_star_ranges, read_other_plays
 from core.estimate import order
+from core.estimate.both import BothEngine
 from core.estimate.engine import Engine, model_key
 from core.estimate.recommend import beyond_drop
 from core.output import bplist, bsfind, oneclick
@@ -84,18 +85,42 @@ def _ss_if_any():
     return _ss()[0]
 
 
+# BL＋SS のセットの推定（core/estimate/both.py）。BeatLeader の ENGINE の結果を使うので、ENGINE が差し替えられたら作り直す（_both_engine）
+BOTH_ENGINE = None
+
+
+def _both_engine():
+    global BOTH_ENGINE
+    with _ss_lock:
+        if BOTH_ENGINE is None or BOTH_ENGINE.engine is not ENGINE:
+            BOTH_ENGINE = BothEngine(ENGINE, SETTINGS, lambda: _ss_usable())
+        return BOTH_ENGINE
+
+
+def _ss_usable():
+    """BL＋SS のセットに使う ScoreSaber の DB（まだ無い・前の枠のデータのままなら None＝「データ無し」になる）"""
+    st = _ss_if_any()
+    return None if st is None or ss_refresh.old_realm(st) else st
+
+
 def _source(view):
-    """セット（Settings.view）のデータの取り先（'bl' / 'ss'）"""
+    """セット（Settings.view）のデータの取り先（'bl' / 'ss' / 'both'＝BL＋SS）"""
     return sources.of(view.values())
 
 
+def _db(source):
+    """セットの取り先 → そのセットの物を置く DB（sources.db_of。BL＋SS のセットは BeatLeader の DB）"""
+    return _ss()[0] if sources.db_of(source) == sources.SS else STORE
+
+
 def _store(view):
-    """そのセットの取り先の DB。セットごとの物（保存したリスト・固定・出力の記録・振り返り）もこの DB に入れる"""
-    return _ss()[0] if _source(view) == sources.SS else STORE
+    """そのセットの物（保存したリスト・固定・出力の記録・振り返り）を置く DB。譜面の ID もこの DB の物"""
+    return _db(_source(view))
 
 
 def _engine(view):
-    return _ss()[1] if _source(view) == sources.SS else ENGINE
+    src = _source(view)
+    return _both_engine() if src == sources.BOTH else _ss()[1] if src == sources.SS else ENGINE
 
 
 def _stores():
@@ -274,7 +299,7 @@ def _view(body):
 
 
 def _game_title(v):
-    """セットの値 → ゲームの中のプレイリスト名（頭に [BL]・[SS] の印。sources.game_title）"""
+    """セットの値 → ゲームの中のプレイリスト名（頭に [BL]・[SS]・[BL+SS] の印。sources.game_title）"""
     return sources.game_title(v['playlist_title'], sources.of(v))
 
 
@@ -306,18 +331,18 @@ def _player_name(store, pid):
 def _api_settings_save(body):
     """難しさのスライダーも、その段階の項目をまとめてここで保存する（changes に複数の項目）。
     セットの取り先（source）を変えた時は、★の範囲を新しい取り先のデータで入れ直す（_refill_stars。stars にその結果）。
-    ScoreSaber のプレイヤーが無い時に ScoreSaber にするのは no-ss-player"""
+    ScoreSaber のプレイヤーが無い時に ScoreSaber・BL＋SS にするのは no-ss-player"""
     changes, preset = body.get('changes'), _preset_arg(body)
-    switch = False
+    was = None   # 取り先を変える時の、前の取り先
     if isinstance(changes, dict) and 'source' in changes:
         _check_source(changes['source'], changes)
-        switch = changes['source'] != _source(_view(body))
+        was = _source(_view(body))
     if isinstance(changes, dict) and str(changes.get('output_filename')).lower() in PRACTICE.files():   # 課題曲リストのファイルを上書きし合わない
         raise ApiError('duplicate-filename', key='output_filename')
     v = _settings_call(SETTINGS.update, changes, preset=preset)
     stars = None
-    if switch:
-        v, stars = _refill_stars(_view(body))
+    if was is not None and was != _source(_view(body)):
+        v, stars = _refill_stars(_view(body), was)
     return {'values': v, 'level': difficulty_of(v), 'gameTitle': _game_title(v), 'stars': stars, 'coolGroup': _cool_group(preset)}
 
 
@@ -333,13 +358,13 @@ def _cool_group(preset):
     return SETTINGS.cooldown_group(preset or SETTINGS.active_preset())
 
 
-# ---- セットの取り先（BeatLeader / ScoreSaber。docs/spec.md の「ScoreSaber 対応」） ----
+# ---- セットの取り先（BeatLeader / ScoreSaber / BL＋SS。docs/spec.md の「ScoreSaber 対応」「BL＋SS のセット」） ----
 def _check_source(src, changes=None):
-    """セットの取り先にしてよい値か。ScoreSaber は ScoreSaber のプレイヤーがある時だけ（同じ changes で入れる時も）"""
-    if src not in sources.SOURCES:
+    """セットの取り先にしてよい値か。ScoreSaber・BL＋SS は ScoreSaber のプレイヤーがある時だけ（同じ changes で入れる時も）"""
+    if src not in sources.SET_SOURCES:
         raise ApiError('bad-value', key='source')
     pid = (changes or {}).get('ss_player_id', SETTINGS.values()['ss_player_id'])
-    if src == sources.SS and not pid:
+    if src != sources.BL and not pid:
         raise ApiError('no-ss-player')
 
 
@@ -351,15 +376,16 @@ def _source_arg(body):
     return src
 
 
-def _refill_stars(view):
-    """取り先を変えたセットの★の範囲を、新しい取り先のデータで入れ直す（同じ譜面でも BeatLeader と ScoreSaber で★が違い、
-    同じ数字の範囲のままだと範囲より上・下の曲ばかりになることがある）。難しさの段階が分かるセットは、その取り先の自己ベストの★から決めた
+def _refill_stars(view, was):
+    """取り先を was から変えたセットの★の範囲を、新しい取り先のデータで入れ直す（同じ譜面でも BeatLeader と ScoreSaber で★が違い、
+    同じ数字の範囲のままだと範囲より上・下の曲ばかりになることがある）。BeatLeader と BL＋SS の間は、どちらも BeatLeader の★なのでそのまま。
+    難しさの段階が分かるセットは、その取り先の自己ベストの★から決めた
     その段階の範囲（assemble.auto_star_ranges。初回の準備と同じ）、分からない・データが足りなければ 下限 0（自動）・上限 0（無し）。
     ★の範囲を入れていないセット（下限も上限も 0）はそのまま（数字が無いので、どちらの★でも同じ意味）。
     返り値 (新しい値, {min, max, level: 段階の範囲で入れたらその段階・ほかは None, noData: 取り先のデータが無い, kept: 触らなかった})"""
     v = view.values()
-    if not v['star_min'] and not v['star_max']:
-        return v, {'min': 0, 'max': 0, 'level': None, 'noData': False, 'kept': True}
+    if sources.db_of(was) == sources.db_of(_source(view)) or (not v['star_min'] and not v['star_max']):
+        return v, {'min': v['star_min'], 'max': v['star_max'], 'level': None, 'noData': False, 'kept': True}
     model, est = _engine(view).get(view)
     level = difficulty_of(v)
     ranges = auto_star_ranges(est, model, v['modes']) if model is not None else None
@@ -371,16 +397,17 @@ def _refill_stars(view):
 def _set_source(pid, src):
     """セット pid の取り先を src にする（違う時だけ。★の範囲も入れ直す＝_refill_stars）。セットを足す・難しさ違いのセットを作る時"""
     view = SETTINGS.view(pid)
-    if src is None or _source(view) == src:
+    was = _source(view)
+    if src is None or was == src:
         return
     _settings_call(SETTINGS.update, {'source': src}, preset=pid)
-    _refill_stars(view)
+    _refill_stars(view, was)
 
 
 # ---- セット（設定のパターン。core/settings.py） ----
 @api('presets/add')
 def _api_presets_add(body):
-    """セットを足して開く。source（'bl' / 'ss'）を渡すと、そのデータの取り先にする（写すセットと違えば★の範囲も入れ直す。
+    """セットを足して開く。source（'bl' / 'ss' / 'both'）を渡すと、そのデータの取り先にする（写すセットと違えば★の範囲も入れ直す。
     省くと写すセットの取り先のまま・写さなければ BeatLeader）"""
     src = _source_arg(body)
     pid = _settings_call(SETTINGS.add_preset, body.get('name'), copy_from=_preset_arg(body, 'copyFrom'))
@@ -397,16 +424,15 @@ def _api_presets_difficulty_set(body):
     組のセットも含めた組全部のリストを、易しいセットから1曲ずつ交互に選んで作る（_draft。前からある組のセットのリストも変わる）。
     組は作ったセットと同じ取り先のセットどうし（ScoreSaber のセットは ScoreSaber のセットどうし）。
     source（'bl' / 'ss'）を渡すと作るセットをその取り先にする（写すセットと違えば、★の範囲をその取り先のデータで段階ごとに入れ直す。
-    省くと写すセットの取り先のまま）。group は組のセットの id（選ぶ順）"""
+    省くと写すセットの取り先のまま）。BL＋SS のセットは作れない（bad-value。BL＋SS のセットを写す時に省けば BeatLeader）。group は組のセットの id（選ぶ順）"""
     src = _preset_arg(body, 'copyFrom') or SETTINGS.active_preset()
     levels = body.get('levels', list(DIFFICULTY_SET_DEFAULT))
     size = body.get('size', DIFFICULTY_SET_SIZE)
     to = _source_arg(body)
     ids = _settings_call(SETTINGS.add_difficulty_presets, src, levels, size, to)
     _color_difficulty_sets([k for k in DIFFICULTY if k in levels], ids)
-    if to is not None and to != sources.of(SETTINGS.values(src)):   # 写すセットと違う取り先: ★の範囲をその取り先のデータで段階ごとに
-        for pid in ids:
-            _refill_stars(SETTINGS.view(pid))
+    for pid in ids if to is not None else ():   # 写すセットと★の目盛りが違う取り先: ★の範囲をその取り先のデータで段階ごとに
+        _refill_stars(SETTINGS.view(pid), sources.of(SETTINGS.values(src)))
     SETTINGS.update({'active_preset': ids[0]})
     group = _group_ids()
     _draft([SETTINGS.view(p) for p in group])
@@ -452,7 +478,7 @@ def _archived_list():
     out = []
     for p in SETTINGS.presets(archived=True):
         v = p['values']
-        st = _ss()[0] if sources.of(v) == sources.SS else STORE
+        st = _db(sources.of(v))
         row = st.q1('SELECT payload FROM rec_lists WHERE preset=?', (p['id'],))
         lst = _saved_list(row['payload']) if row else None
         e = st.q1('SELECT MAX(e.exported_at) AS t FROM exports e JOIN recommendation_runs r ON r.run_id=e.run_id WHERE r.preset=?',
@@ -773,7 +799,7 @@ def _api_setup_lists(body):
     交互に選ぶ）。sets はセットごとの曲数と増える総PPの見込みと★の範囲（データが足りなければ曲数 0。ランク曲のスコアが無い人）"""
     _set_auto_stars()
     made = {}
-    for src in sources.SOURCES:   # 組は取り先ごと（初回の準備で作るのは BeatLeader のセットだけだが、前からあるセットも数える）
+    for src in sources.SET_SOURCES:   # 組は取り先ごと（初回の準備で作るのは BeatLeader のセットだけだが、前からあるセットも数える）
         group = _group_ids(src)
         made.update((_draft([SETTINGS.view(p) for p in group]) if len(group) >= 2 else None) or {})
     out = [_set_summary(p, made) for p in SETTINGS.presets(brief=True)]
@@ -825,8 +851,8 @@ SS_OFFER_ANSWERS = ('yes', 'later', 'no')
 
 
 def _ss_used():
-    """ScoreSaber のセットがある（アーカイブも数える。プレイヤーを外しただけの人には聞かない）"""
-    return any(p['source'] == sources.SS for p in SETTINGS.presets(brief=True) + SETTINGS.presets(brief=True, archived=True))
+    """ScoreSaber を使うセット（ScoreSaber・BL＋SS）がある（アーカイブも数える。プレイヤーを外しただけの人には聞かない）"""
+    return any(p['source'] != sources.BL for p in SETTINGS.presets(brief=True) + SETTINGS.presets(brief=True, archived=True))
 
 
 def _ss_ask(v):
@@ -951,7 +977,8 @@ def _realm_ranges(todo):
 def ss_realm_followup(progress=None):
     """枠を切り替えた後の、★の範囲とリストの入れ直し（する事があって、取り直しが最後まで済んでいる時だけ。返り値はしたか）。
     新しい範囲は先に meta（realm_todo の plan）へ残してから設定に書く: 設定と DB は別のファイルなので、間で落ちた時に、もう変えたセットをもう一度
-    変えない（move_star_ranges は、今の範囲が切り替えた時と同じセットだけを変える）。リストは「全部のセットを作り直す」の ScoreSaber の分と同じ"""
+    変えない（move_star_ranges は、今の範囲が切り替えた時と同じセットだけを変える）。リストは「全部のセットを作り直す」の ScoreSaber の分と同じ
+    （BL＋SS のセットも。★の範囲は BeatLeader の★なので変えず、ScoreSaber の PP が変わるのでリストだけ作り直す）"""
     with _realm_lock:
         pid = SETTINGS.values()['ss_player_id']
         st = _ss_if_any() if pid else None
@@ -964,7 +991,7 @@ def ss_realm_followup(progress=None):
             todo['plan'] = _realm_ranges(todo)
             st.set_meta('realm_todo', json.dumps(todo))
         SETTINGS.move_star_ranges({p: (todo['sets'][p], new) for p, new in todo['plan'].items()})
-        out = _rebuild_all(sources.SS)
+        out = _rebuild_all((sources.BOTH, sources.SS))
         log.info('scoresaber realm switched: star ranges %s, lists %s', todo['plan'], {k: out[k] for k in ('groups', 'single', 'failed')})
         with st.tx():
             st.set_meta('realm_todo', None)
@@ -1016,12 +1043,13 @@ def warm_engine():
     もっとかかった（2026-11-15 の利用者の要望）。画面で開いているセットから。計算の設定が同じセットは1回で済む。計算の途中で画面が
     開いた時は、Engine の鍵でその計算の終わりを待って同じ結果を使う（2回は計算しない）。
     始めた時の ENGINE・SETTINGS を最後まで使う（途中で差し替えられても＝テスト、前の物で終える）"""
-    engine, settings = ENGINE, SETTINGS
+    engine, both, settings = ENGINE, _both_engine(), SETTINGS
     active = settings.active_preset()
     for pid in sorted(settings.preset_ids(), key=lambda p: p != active):
         try:
             view = settings.view(pid)
-            (_ss()[1] if _source(view) == sources.SS else engine).get(view)
+            src = _source(view)
+            (both if src == sources.BOTH else _ss()[1] if src == sources.SS else engine).get(view)
         except SettingsError:   # 計算している間にセットを消した
             continue
         except Exception:   # 先に作れなくても困らない（画面を開いた時に作り直し、失敗はそこで出る）
@@ -1050,8 +1078,8 @@ def _home_source(v):
 
 
 def _src_marks(v):
-    """タブに BL/SS の印を出すか（presets.js の showMarks と同じ条件: ScoreSaber のプレイヤーがある・ScoreSaber のセットがある）"""
-    return bool(v['ss_player_id']) or any(p['source'] == sources.SS for p in SETTINGS.presets(brief=True))
+    """タブに BL/SS の印を出すか（presets.js の showMarks と同じ条件: ScoreSaber のプレイヤーがある・ScoreSaber を使うセットがある）"""
+    return bool(v['ss_player_id']) or any(p['source'] != sources.BL for p in SETTINGS.presets(brief=True))
 
 
 @api('home')
@@ -1107,6 +1135,7 @@ _ITEM_KEYS = ('leaderboard_id', 'kind', 'song', 'mapper', 'difficulty', 'mode', 
               'tried', 'fails',   # tried: 自己ベストの無い曲の挑戦の記録（未クリア）、fails: クリアできなかった日で見込みを下げた時
               'p_up', 'gain_up',  # 推定の幅（recommend.py）: 自己ベストを超える見込み・超えた時の増える総PP の平均
               'acc_cap',          # 精度の上限（recommend.py）: 上限・その精度の譜面・窓の曲の数・推定の幅のうち上限より上の割合
+              'ss',               # BL＋SS のセットだけ: ScoreSaber の分（both.py。譜面の ID・★・自己ベスト・PP・増える総PP など）
               'hash')             # 譜面のハッシュ（曲のカバー画像 /cover/<hash>.jpg。出力にも使う）
 # 保存するリストの曲（出力・リプレイの頭を読むのに使う物も）。parts（推定の内訳）は出力の記録に残すだけで、画面には出さない
 _KEEP_KEYS = _ITEM_KEYS + ('score_id', 'replay_url', 'parts')
@@ -1136,24 +1165,50 @@ def _sess(pid):
 
 def _other_songs(view):
     """このセットの exclude_other_sets がオンなら、ほかのセットのうちオンのセットの保存したリストの曲（items）の hash（候補から外す。
-    別難易度も外れる）。保存したリストは作った時のまま残るので、先に作った（作り直した）セットが先に選ぶ"""
-    if not view.values()['exclude_other_sets']:
+    別難易度も外れる）。見るのは同じ取り先のセットと、BL＋SS のセット（_both_songs）。保存したリストは作った時のまま残るので、先に作った（作り直した）
+    セットが先に選ぶ。BL＋SS のセットだけは、後から作っても BeatLeader・ScoreSaber のセットの曲を避けない（2026-12-20 に利用者と決めた。
+    両方でランクの曲しか入れられないので、先に選ばせる）"""
+    v = view.values()
+    if not v['exclude_other_sets']:
         return set()
-    out = set()
-    src, st = _source(view), _store(view)
+    src = _source(view)
+    # 取り先の違うセット（その DB に保存したリストが無い・あっても前の取り先の古い物）は見ない
+    out = set() if src == sources.BOTH else _both_songs(v)
     for p in SETTINGS.presets():
-        # 取り先の違うセット（その DB に保存したリストが無い・あっても前の取り先の古い物）は見ない
-        if p['id'] == view.preset or not p['values']['exclude_other_sets'] or sources.of(p['values']) != src:
-            continue
-        row = st.q1('SELECT payload FROM rec_lists WHERE preset=?', (p['id'],))
-        lst = _saved_list(row['payload']) if row else None
-        if lst:
-            out |= {c['hash'] for c in lst['items'] if c.get('hash')}
+        if p['id'] != view.preset and p['values']['exclude_other_sets'] and p['source'] == src:
+            out |= _list_songs(p['id'], _store(view))
     return out
 
 
+def _both_songs(v):
+    """BL＋SS のセット（exclude_other_sets がオンの物）の保存したリストの曲の hash。v は曲を避ける側のセットの値（オフなら避けない）"""
+    out = set()
+    for p in SETTINGS.presets() if v['exclude_other_sets'] else ():
+        if p['source'] == sources.BOTH and p['values']['exclude_other_sets']:
+            out |= _list_songs(p['id'], STORE, made_as=sources.BOTH)
+    return out
+
+
+def _list_songs(pid, store, made_as=None):
+    """セット pid の保存したリストの曲の hash。made_as を渡すと、その取り先で作ったリストだけ（取り先を変えたばかりで、まだ作り直していない
+    前の取り先のリストを見ない。BeatLeader と BL＋SS は同じ DB に置くので）"""
+    row = store.q1('SELECT settings, payload FROM rec_lists WHERE preset=?', (pid,))
+    lst = _saved_list(row['payload']) if row else None
+    if not lst or (made_as and _made_as(row['settings']) != made_as):
+        return set()
+    return {c['hash'] for c in lst['items'] if c.get('hash')}
+
+
+def _made_as(conf):
+    """保存したリストの「作った時の設定」（_list_settings）→ その時の取り先"""
+    try:
+        return sources.of(json.loads(conf))
+    except (TypeError, ValueError):
+        return sources.BL
+
+
 def _other_plays(view):
-    """クールダウンで合わせて数える、もう片方の取り先の遊んだ日と自己ベスト（assemble.read_other_plays。BeatLeader のセットには
+    """クールダウンで合わせて数える、もう片方の取り先の遊んだ日と自己ベスト（assemble.read_other_plays。BeatLeader・BL＋SS のセットには
     ScoreSaber の、ScoreSaber のセットには BeatLeader の）。ScoreSaber を使っていない人（ss_player_id が空）では、ScoreSaber の DB の
     ファイルが残っていても見ない（None）"""
     v = view.values()
@@ -1199,7 +1254,8 @@ def _as_list(model, view, res):
 
 
 def _list_settings(view):
-    """リストを作った時の設定（変わったら作り直す）。取り先で使わない方のプレイヤー（BeatLeader のセットの ss_player_id など）は入れない"""
+    """リストを作った時の設定（変わったら作り直す）。取り先で使わない方のプレイヤー（BeatLeader のセットの ss_player_id など）は入れない
+    （BL＋SS のセットはどちらのプレイヤーも効くので両方入れる）"""
     v = view.values()
     skip = set(_NOT_LIST_KEYS) | {sources.other_player_key(sources.of(v))}
     return json.dumps({k: v[k] for k in v if k not in skip}, ensure_ascii=False, sort_keys=True)
@@ -1318,7 +1374,8 @@ def _songs(ids, store=None):
 def _pending(saved, live, store=None):
     """今のデータで作り直すと変わる所（変わらなければ None）。in/out は入る・外れる曲、same は曲は同じで数値だけ変わる"""
     st = store or STORE
-    sig = lambda c: (c['leaderboard_id'], round(c['est_acc'] or 0, 4), round(c['gain'] or 0, 2), round(c.get('best_acc') or 0, 4))
+    sig = lambda c: (c['leaderboard_id'], round(c['est_acc'] or 0, 4), round(c['gain'] or 0, 2), round(c.get('best_acc') or 0, 4),
+                     round((c.get('ss') or {}).get('gain') or 0, 2))   # BL＋SS のセットは ScoreSaber の増えも
     old, new = saved['list']['items'], live['items']
     if sorted(map(sig, old)) == sorted(map(sig, new)):
         return None
@@ -1358,7 +1415,7 @@ def _screen_items(items, exported=None, store=None, player=None, source=sources.
     """保存したリストの曲 → 画面に出す形。自己ベストの時の JD・RT（リプレイの頭から読んだ物）と、前回の出力に入っていたかを足す。
     jd_state: ok / wait（まだ読んでいない）/ nourl（リプレイの URL が次の取得の後に入る）/ none（読めなかった）/
     changed（リストを作った後に自己ベストが変わり、作った時のプレイのリプレイが分からない）。
-    ScoreSaber のセット（source が 'ss'）は JD・RT を足さない（アプリは ScoreSaber のリプレイのファイルを読まない）"""
+    ScoreSaber のセット（source が 'ss'）は JD・RT を足さない（アプリは ScoreSaber のリプレイのファイルを読まない）。BL＋SS のセットは BeatLeader と同じ"""
     if source == sources.SS:
         out = []
         for c in items:
@@ -1397,7 +1454,7 @@ def _rec_payload(view, rebuild=False, keep_order=False, **extra):
     """おすすめ画面に出す物。manualOrder は、一覧の並び（＝書き出す順）が基本の並びと違うか（「基本の並びに戻す」を押せるか）"""
     saved, live = _lists(view, rebuild, keep_order)
     src = _source(view)
-    if saved is None:   # source: ScoreSaber のセットなら、画面は ScoreSaber のデータが無い時の案内を出す
+    if saved is None:   # source: ScoreSaber・BL＋SS のセットなら、画面は ScoreSaber のデータが無い時の案内を出す
         return {'hasData': False, 'preset': view.preset, 'source': src}
     lst = saved['list']
     v = view.values()
@@ -1408,7 +1465,7 @@ def _rec_payload(view, rebuild=False, keep_order=False, **extra):
     # ★の範囲を選ぶ参考（このセットのモードで最近クリアした曲の★。assemble.recent_stars）は、リストの中身ではなく次に値を選ぶ
     # 材料なので今のデータの物にする（保存したリストが前の版で作った物＝参考が無い時にも出るように）
     filters = {**(lst.get('filters') or {}), 'recentStars': (live.get('filters') or {}).get('recentStars')}
-    # gameTitle: ゲームの中のプレイリスト名（頭に [BL]・[SS] の印。書き出す時と同じ sources.game_title）
+    # gameTitle: ゲームの中のプレイリスト名（頭に [BL]・[SS]・[BL+SS] の印。書き出す時と同じ sources.game_title）
     return {'hasData': True, 'preset': view.preset, 'source': src, 'gameTitle': _game_title(v), **{k: lst.get(k) for k in _LIST_KEYS},
             'filters': filters, 'items': _screen_items(lst['items'], exported if exp else None, st, pl, src),
             'runnersUp': _screen_items(lst['runnersUp'], None, st, pl, src),
@@ -1420,7 +1477,7 @@ def _rec_payload(view, rebuild=False, keep_order=False, **extra):
 @api('recommend')
 def _api_recommend(body):
     view = _view(body)
-    if _source(view) == sources.SS:   # 枠を切り替えた後の入れ直しが残っていれば先に（前の★の範囲のリストを出さない。ふだんは印を見るだけ）
+    if _source(view) != sources.BL:   # 枠を切り替えた後の入れ直しが残っていれば先に（前の★の範囲・PP のリストを出さない。ふだんは印を見るだけ）
         try:
             ss_realm_followup()
         except Exception:   # 入れ直せなくても、リストは今のデータで出す
@@ -1437,7 +1494,8 @@ def _api_recommend(body):
 
 def _group_ids(source=None):
     """組のセットの id（選ぶ順）。易しい順（DIFFICULTY の並び）で、どの段階とも合わないセット（カスタム）は後ろ。同じ段階どうしは id の順。
-    組は取り先ごと（ScoreSaber のセットは ScoreSaber のセットどうし・BeatLeader は BeatLeader どうし。2026-12-09 に利用者が決めた）。
+    組は取り先ごと（ScoreSaber のセットは ScoreSaber のセットどうし・BeatLeader は BeatLeader どうし。2026-12-09 に利用者が決めた。BL＋SS も
+    BL＋SS どうし）。
     source を省くと、画面で開いているセットの取り先の組"""
     levels = list(DIFFICULTY)
     source = source or sources.of(SETTINGS.values())
@@ -1458,7 +1516,8 @@ def _draft(views):
     効き、取り合う曲が無ければ、ふつうに作った時と同じリストになる。
     曲数を「選んだ数＋1」にして組み立てると、何曲目にプレイ済みと未プレイのどちらを取るかが比率の丸めで決まってしまう（比率 50% なら
     1曲目は必ずプレイ済み）ので、最後の曲数の枠のうちまだ空いている所から、一番値の高い曲を取る形にした。
-    固定した曲・入れ替えで入れた曲は最初から入る（順番は使わない。ほかのセットはその曲も外す）。選べる曲が無くなったセットは飛ばす"""
+    固定した曲・入れ替えで入れた曲は最初から入る（順番は使わない。ほかのセットはその曲も外す）。選べる曲が無くなったセットは飛ばす。
+    BeatLeader の組・ScoreSaber の組では、組の外の BL＋SS のセットの保存したリストの曲（_both_songs）も最初から外す"""
     sets = []
     never = _never_keys()
     plays = {}   # 取り先 → もう片方の取り先の遊んだ日（_other_plays。何度も組み立てるので、読むのは1回だけ）
@@ -1476,13 +1535,14 @@ def _draft(views):
         first = assemble(est, model, v, _store(v), sess, **common)
         fixed = [c for c in first['items'] if c['pick'] != 'auto']   # 固定・入れ替えの曲（どのフィルタよりも優先して入る）
         sets.append({'view': v, 'model': model, 'est': est, 'sess': sess, 'common': common, 'size': v.values()['playlist_size'],
+                     'outside': set() if src == sources.BOTH else _both_songs(v.values()),
                      'rank': {c['leaderboard_id']: i for i, c in enumerate(est)},   # est は並び順の値の高い順
                      'have': {c['leaderboard_id'] for c in fixed}, 'hashes': {c['hash'] for c in fixed}, 'picks': [], 'done': False})
 
     def build(x):
         """x のもう選んだ曲を必ず入れ、ほかのセットの曲を外して組み立てる"""
         sess = {'removed': x['sess']['removed'], 'added': x['sess']['added'] | set(x['picks'])}
-        others = set().union(*(y['hashes'] for y in sets if y is not x))
+        others = x['outside'].union(*(y['hashes'] for y in sets if y is not x))
         return assemble(x['est'], x['model'], x['view'], _store(x['view']), sess, other_songs=others, **x['common']), others
 
     turn = 0
@@ -1544,18 +1604,19 @@ def _rebuild_all(only=None):
     取り先は組を交互に選び直し（_draft）、残りのセットは1つずつ作り直す（_lists の rebuild）＝「組を交互に選び直す」と個別の「作り直す」を
     全部した時と同じ結果。出力はしない（出力の記録も付けない）。1つの組・1つのセットが作れなくても残りは続ける。
     課題曲リスト（アーカイブを除く・曲がある物）の今回のプレイリストも作り直す（practice）。
-    only（取り先）を渡すと、その取り先のセットだけ（課題曲リストも作り直さない。ScoreSaber の枠を切り替えた後＝ss_realm_followup）。
+    作る順は BL＋SS のセット（組・1つずつとも）→ 残り（BeatLeader・ScoreSaber のセットが、新しい BL＋SS のリストの曲を避けられるように）。
+    only（取り先の並び）を渡すと、その取り先のセットだけ（課題曲リストも作り直さない。ScoreSaber の枠を切り替えた後＝ss_realm_followup）。
     返り値は {groups: {取り先: 交互に選んだ組の id（選ぶ順）}, single: [1つずつ作り直した id], practice: [作り直した課題曲リストの番号],
     failed: [{preset, name, source, error}]（課題曲リストは preset・source の代わりに practice＝番号）}。
     error は no-data（その取り先のデータがまだ無い）・no-ss-player（ScoreSaber のプレイヤーがいない）・no-preset（計算の間に消した・しまった）・
     internal（想定外の失敗。ログに残す）"""
-    sets = {p['id']: p for p in SETTINGS.presets(brief=True) if only in (None, p['source'])}
+    sets = {p['id']: p for p in SETTINGS.presets(brief=True) if only is None or p['source'] in only}
     groups, single, failed = {}, [], []
 
     def make(src, ids, fn):
         """fn() でセット ids を作る。作れたら True（作れなければ failed に足す）"""
         try:
-            error = None if fn() else 'no-ss-player' if src == sources.SS and not SETTINGS.values()['ss_player_id'] else 'no-data'
+            error = None if fn() else 'no-ss-player' if src != sources.BL and not SETTINGS.values()['ss_player_id'] else 'no-data'
         except SettingsError as e:
             error = e.code
         except Exception:
@@ -1565,17 +1626,22 @@ def _rebuild_all(only=None):
             failed.extend({'preset': i, 'name': sets[i]['name'], 'source': src, 'error': error} for i in ids)
         return not error
 
+    def singles(ids):
+        for i in ids:
+            if make(sets[i]['source'], [i], lambda: _lists(SETTINGS.view(i), rebuild=True)[0]):
+                single.append(i)
+
     rest = list(sets)
-    for src in sources.SOURCES:
+    for src in sources.SET_SOURCES:   # BL＋SS が先
         ids = [i for i in _group_ids(src) if i in sets]
-        if len(ids) < 2:
-            continue
-        rest = [i for i in rest if i not in ids]
-        if make(src, ids, lambda: _draft([SETTINGS.view(i) for i in ids])):
-            groups[src] = ids
-    for i in rest:
-        if make(sets[i]['source'], [i], lambda: _lists(SETTINGS.view(i), rebuild=True)[0]):
-            single.append(i)
+        if len(ids) >= 2:
+            rest = [i for i in rest if i not in ids]
+            if make(src, ids, lambda: _draft([SETTINGS.view(i) for i in ids])):
+                groups[src] = ids
+        if src == sources.BOTH:
+            singles([i for i in rest if sets[i]['source'] == src])
+            rest = [i for i in rest if sets[i]['source'] != src]
+    singles(rest)
     done = []
     for x in _practice_jobs() if only is None else ():
         try:
@@ -1776,6 +1842,9 @@ def _api_recommend_order(body):
 # ---- 出力（Beat Saber に書き込む／BSManager などのワンクリックで入れる／ファイルに保存。どれも振り返りに数える） ----
 EXPORT_DESC = {'ja': '%s %s作成 / 国内%s位 / 見込み+%.1fPP・国内%s位',
                'en': '%s Made %s / Country #%s / Est. +%.1fPP → #%s'}
+# BL＋SS のセット: 作った日の後に、BeatLeader と ScoreSaber の順位と見込みを並べる
+EXPORT_DESC_BOTH = {'ja': ('%s %s作成', ' / %s: 国内%s位・見込み+%.1fPP・国内%s位'),
+                    'en': ('%s Made %s', ' / %s: Country #%s, Est. +%.1fPP → #%s')}
 
 
 def prepare_export(view):
@@ -1788,12 +1857,16 @@ def prepare_export(view):
         raise ApiError('nothing-to-export')
     s = view.values()
     sm = res['summary']
-    # 名前・説明文の頭に取り先の印（[BL]・[SS]。2026-12-09 に利用者が決めた。ゲームの中で BeatLeader と ScoreSaber のリストを見分ける。
+    # 名前・説明文の頭に取り先の印（[BL]・[SS]・[BL+SS]。2026-12-09 に利用者が決めた。ゲームの中で BeatLeader と ScoreSaber のリストを見分ける。
     # 国内順位も取り先の物）。設定の playlist_title は印なしのまま（sources.game_title が付ける。頭に同じ印を書いていても二重にしない）
     mark = sources.MARKS[_source(view)]
     # 説明文はゲームの中に出る＝アプリが作る字（日本語の表示なら今までのまま・ほかの言語は英語＝name_lang）
-    fmt = EXPORT_DESC[name_lang()]
-    desc = fmt % (mark, time.strftime('%Y-%m-%d'), sm['rank'] or '—', sm['gain'], sm['newRank'] or '—')
+    nums = lambda x: (x['rank'] or '—', x['gain'], x['newRank'] or '—')
+    if sm.get('ss'):
+        head, part = EXPORT_DESC_BOTH[name_lang()]
+        desc = head % (mark, time.strftime('%Y-%m-%d')) + ''.join(part % (k.upper(), *nums(x)) for k, x in ((sources.BL, sm), (sources.SS, sm['ss'])))
+    else:
+        desc = EXPORT_DESC[name_lang()] % (mark, time.strftime('%Y-%m-%d'), *nums(sm))
     img, typ, _ = cover_of(view.preset)
     content = bplist.build(res['items'], _game_title(s), desc, img, image_type=typ, sync_id=s['output_filename'])
     return model, res, s, content
@@ -1801,11 +1874,31 @@ def prepare_export(view):
 
 def _record(view, model, res, s, path, method):
     """出力の記録（次回の振り返りとクールダウンに使う）。★の下限を自動で決めたリスト（star_min が 0）は、その時に決めた下限
-    {モード: ★}（assemble.auto_star_min）も star_min_auto として設定の記録に残す（振り返りの条件の行に出す。tools/play_report.py）"""
+    {モード: ★}（assemble.auto_star_min）も star_min_auto として設定の記録に残す（振り返りの条件の行に出す。tools/play_report.py）。
+    BL＋SS のセットは ScoreSaber の DB にも残す（_record_ss。次の取得で、それぞれの DB の review.update が自分の取り先の結果を振り返る）"""
     auto = (res.get('filters') or {}).get('starMinAuto')
     if auto is not None:
         s = {**s, 'star_min_auto': auto}
-    review.record_export(_store(view), model, res['items'], res['runnersUp'], s, path, int(time.time()), preset=view.preset, method=method)
+    now = int(time.time())
+    review.record_export(_store(view), model, res['items'], res['runnersUp'], s, path, now, preset=view.preset, method=method)
+    if _source(view) == sources.BOTH:
+        try:
+            _record_ss(view, model, res, s, path, now, method)
+        except Exception:   # もう出力は済んでいるので、ScoreSaber の振り返りに出ないだけ（出力の失敗にはしない）
+            log.exception('scoresaber export record of %s failed', view.preset)
+
+
+def _record_ss(view, model, res, s, path, now, method):
+    """BL＋SS のセットの出力を ScoreSaber の DB に残す: 譜面の ID・PP・増える総PP は ScoreSaber の物（曲の ss）、出力した時点の自己ベストは
+    ScoreSaber の自分のスコア（model.ss）。推定精度・クリアの見込みなどは BeatLeader の推定のまま"""
+    st = _ss_usable()
+    if st is None or model.ss is None:
+        raise RuntimeError('no scoresaber data')
+
+    def turn(items):
+        return [{**c, 'leaderboard_id': x['id'], 'kind': 'played' if x['best_acc'] is not None else 'unplayed',
+                 **{k: x[k] for k in ('best_acc', 'est_pp', 'gain', 'p_up', 'gain_up', 'rank_up')}} for c in items if (x := c.get('ss'))]
+    review.record_export(st, model.ss, turn(res['items']), turn(res['runnersUp']), s, path, now, preset=view.preset, method=method)
 
 
 def _write_file(view, content):
@@ -1951,11 +2044,11 @@ def _api_export_file(body):
 # 今までのセットの保存したリスト・出力の記録・振り返りには触らない（ほかのセットから入れる時に、保存したリストを読むだけ）
 def _practice_est():
     """課題曲リストの「伸びそうな順」と推定の表示に使う推定 (取り先, 推定の並び): 使っている BeatLeader のセットの先頭の設定で計算した物
-    （無ければ ScoreSaber のセットの先頭）。データが無ければ並びは空。セットの条件（★の範囲など）は効かない（組み立ての条件なので）"""
+    （無ければ BL＋SS のセット、それも無ければ ScoreSaber のセットの先頭）。データが無ければ並びは空。セットの条件（★の範囲など）は効かない（組み立ての条件なので）"""
     ps = SETTINGS.presets(brief=True)
-    p = next((p for p in ps if p['source'] == sources.BL), ps[0])
-    view = SETTINGS.view(p['id'])
-    return p['source'], _engine(view).get(view)[1]
+    p = min(ps, key=lambda p: (sources.BL, sources.BOTH, sources.SS).index(p['source']))   # 同じ取り先なら並びの先頭
+    view, src = SETTINGS.view(p['id']), sources.db_of(p['source'])
+    return src, (_ss()[1] if src == sources.SS else ENGINE).get(view)[1]   # BL＋SS のセットの設定でも、曲は BeatLeader のランクの全部
 
 
 def _practice_tabs():
@@ -2111,8 +2204,10 @@ def _api_practice_order(body):
 @api('practice/set-songs')
 def _api_practice_set_songs(body):
     """ほかのセットから入れる小さな画面に出す物: セット preset の保存したリストの曲（has はもう入っているか）。リストをまだ作っていなければ
-    songs は null（ここでは作らない＝今までのセットには何も書かない）。難易度を決めない課題曲リストでは、同じ曲は1つにし、難易度は空・★は曲の幅"""
+    songs は null（ここでは作らない＝今までのセットには何も書かない）。難易度を決めない課題曲リストでは、同じ曲は1つにし、難易度は空・★は曲の幅。
+    source は曲の譜面の ID がどちらの取り先の物か（BL＋SS のセットは BeatLeader）"""
     view = _view(body)
+    src = sources.db_of(_source(view))
     have, whole = _practice_call(PRACTICE.keys, body.get('id')), _practice_call(PRACTICE.get, body.get('id'))['diffs'] == 'song'
     row = _store(view).q1('SELECT payload FROM rec_lists WHERE preset=?', (view.preset,))
     lst = _saved_list(row['payload']) if row else None
@@ -2121,10 +2216,10 @@ def _api_practice_set_songs(body):
         for c in lst['items']:
             songs.setdefault((c.get('hash') or '').lower(), c)
         stars = PRACTICE.stars(songs)
-        return {'preset': view.preset, 'source': _source(view), 'songs': [
+        return {'preset': view.preset, 'source': src, 'songs': [
             {'id': c['leaderboard_id'], 'hash': c.get('hash'), 'song': c.get('song'), 'mapper': c.get('mapper'), 'difficulty': '', 'mode': '',
              **{k: stars[h][k] for k in ('stars', 'starsMin', 'source')}, 'has': (h, '', '') in have} for h, c in songs.items()]}
-    return {'preset': view.preset, 'source': _source(view), 'songs': None if lst is None else [
+    return {'preset': view.preset, 'source': src, 'songs': None if lst is None else [
         {'id': c['leaderboard_id'], 'hash': c.get('hash'), 'song': c.get('song'), 'mapper': c.get('mapper'), 'difficulty': c.get('difficulty'),
          'mode': c.get('mode'), 'stars': c.get('stars'), 'has': sources.song_key(c.get('hash'), c.get('mode'), c.get('difficulty')) in have}
         for c in lst['items']]}
@@ -2343,7 +2438,7 @@ def _api_update_open(body):
 # ---- 不具合の報告（設定の「このアプリについて」） ----
 # 報告は GitHub の Issues に書いてもらう。新規作成のページを、版と Windows の版を入れた本文付きで開く（URL の引数）。
 # 本文に個人の情報（プレイヤーの ID・名前・PC の中の場所）は入れない。ログ（logs/）は自動では送らず、利用者が見て添える
-# （ログには BeatLeader に問い合わせた URL＝プレイヤー ID が入るため）。<!-- --> の中は書き方の案内で、GitHub の表示には出ない
+# （ログには BeatLeader・ScoreSaber に問い合わせた URL＝プレイヤー ID・探した名前が入るため）。<!-- --> の中は書き方の案内で、GitHub の表示には出ない
 ISSUES_URL = app_update.REPO_URL + '/issues/new'
 ISSUE_TITLE = {'ja': '[不具合] ', 'en': '[Bug] '}
 ISSUE_BODY_EN = '''### What happened
@@ -2362,7 +2457,7 @@ ISSUE_BODY_EN = '''### What happened
 - Windows: {windows}
 
 <!-- If you attach blnext.log from the folder opened by Settings → About this app → "Open log folder" (drag it here), it is easier to find the cause.
-The log contains the BeatLeader URLs the app requested (your player ID) -->
+The log may contain the URLs sent to BeatLeader and ScoreSaber (your and other players' IDs, and names you typed when searching for a player) and, after a failure, the location of the app's folder -->
 '''
 ISSUE_BODY = '''### 起きたこと
 <!-- 出たメッセージがあれば、そのまま写してください -->
@@ -2380,7 +2475,7 @@ ISSUE_BODY = '''### 起きたこと
 - Windows: {windows}
 
 <!-- 設定 → このアプリについて →「ログのフォルダを開く」で開くフォルダの blnext.log を、ここへドラッグして添えてもらえると、原因を調べやすくなります。
-ログには BeatLeader に問い合わせた URL（あなたのプレイヤー ID）が入ります -->
+ログには BeatLeader・ScoreSaber に問い合わせた URL（あなたやほかの人のプレイヤー ID と、プレイヤーを探した時に入れた名前）と、失敗した時はこのアプリのフォルダの場所が入ることがあります -->
 '''
 
 
@@ -2478,7 +2573,8 @@ def _similar_groups(preset):
     for p in SETTINGS.presets():
         groups.setdefault(model_key(p['values']), []).append(p)
     return [{'ids': [p['id'] for p in g], 'names': [p['name'] for p in g], 'on': any(p['id'] == preset for p in g),
-             'source': sources.of(g[0]['values'])}   # まとまりの取り先（source は MODEL_KEYS にあるので、まとまりの中は同じ。タブの印）
+             # まとまりの取り先（タブの印）。source は MODEL_KEYS にあるのでまとまりの中は同じ。BL＋SS のセットは BeatLeader の似ている人の表
+             'source': sources.db_of(sources.of(g[0]['values']))}
             for g in groups.values()]
 
 
@@ -2525,7 +2621,7 @@ def _api_similar_compare(body):
                     'myAcc': model.me.acc.get(k), 'theirAcc': p.acc.get(k), 'myRes': model.me.residuals.get(k),
                     'theirRes': p.residuals.get(k), 'theirMods': p.mods.get(k, '')})
     out.sort(key=lambda x: -(x['stars'] or 0))
-    return {'name': p.name, 'source': _source(view), 'maps': out}   # source: 曲の譜面の ID がどちらの取り先の物か（自分のリプレイの行）
+    return {'name': p.name, 'source': sources.db_of(_source(view)), 'maps': out}   # source: 曲の譜面の ID がどちらの取り先の物か（自分のリプレイの行）
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):

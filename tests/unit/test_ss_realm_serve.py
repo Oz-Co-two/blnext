@@ -121,7 +121,7 @@ def test_ranges_and_lists_are_remade_once(env):
     now = lists(sst)
     songs = {k: {c['hash'] for c in json.loads(now[env[k]][2])['items']} for k in ('steady', 'standard')}
     assert not songs['steady'] & songs['standard']
-    serve._rebuild_all('ss')
+    serve._rebuild_all(('ss',))
     assert {k: v[2] for k, v in lists(sst).items()} == {k: v[2] for k, v in now.items()}
     # しまったセットのリストは作り直さないが、戻した時に前の★のまま出ない
     assert now[env['arc']][1] is None
@@ -162,7 +162,7 @@ def test_done_before_the_screen_is_told(env, monkeypatch):
         return real(only)
     monkeypatch.setattr(serve, '_rebuild_all', rebuild)
     p = env['r'].run_sync()
-    assert seen == [('ss', True, 'ssLists', ranges(env)['custom'])] and not p['running'] and p['ss'] is None
+    assert seen == [(('both', 'ss'), True, 'ssLists', ranges(env)['custom'])] and not p['running'] and p['ss'] is None
 
 
 @pytest.mark.parametrize('where', ['before-settings', 'before-lists'])
@@ -275,7 +275,7 @@ def test_followup_runs_only_once_at_a_time(env, monkeypatch):
         t.start()
     for t in ths:
         t.join(60)
-    assert calls == ['ss']
+    assert calls == [('both', 'ss')]
 
 
 def test_range_keeps_its_order_after_rounding(env, monkeypatch):

@@ -95,6 +95,18 @@ def test_broken_profile_is_internal_error(tmp_path):
     assert views.home(st, s)['hasData']
 
 
+def test_broken_character_in_names_does_not_stop_the_fetch(tmp_path):
+    # 近い順位の人の名前・ランク譜面の曲名に、DB に保存できない字（対になっていないサロゲート）があっても、最後まで取る
+    fake = FakeBL()
+    fake.players[11]['name'] = 'abc\ud83d'
+    fake.names['LB003'] = 'song\ud83d'
+    st, _, r = make(tmp_path, fake)
+    p = r.run_sync()
+    assert p['error'] is None and st.meta('last_run_at')
+    assert st.q1('SELECT name FROM players WHERE player_id=?', (fake.players[11]['id'],))['name'] == 'abc?'
+    assert st.q1('SELECT song_name FROM leaderboards WHERE leaderboard_id=?', ('LB003',))['song_name'] == 'song?'
+
+
 def test_on_finish_runs_after_done_even_on_failure(tmp_path):
     # 取得が終わった後に on_finish を呼ぶ（serve.py が推定を先に作っておく）。呼ぶ時には、もう終わったと見える（画面を待たせない）。
     # 失敗した回も呼ぶ（取得済みの分でデータは変わりうる）。on_finish の失敗は取得の結果に混ぜない

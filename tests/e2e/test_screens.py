@@ -53,7 +53,7 @@ STATES = [
     ('home', 'presets', lambda a: (a.serve._api_export({'preset': add_presets(a)}), a.open('home'))),
     # 抜かれた人が多い（25人。枠の中でスクロール）・抜いた人は9人。見出しの人数
     ('home', 'manyPassed', lambda a: a.open('home')),
-    # 「抜かれた人」の欄の、国内順位が下がった理由（長い名前・全部の文）: 一覧に人がいない時（「ありません」の代わり）といる時（一覧の上）
+    # 「抜かれた人」の欄の、国内順位の動きの理由（長い名前・全部の文）: 一覧に人がいない時（「ありません」の代わり）といる時（一覧の上）
     ('home', 'rankWhy', lambda a: (a.open('home'), a.until("document.querySelectorAll('.rankWhy > p').length===3"))),
     ('home', 'rankWhyList', lambda a: (a.open('home'), a.until("!!document.querySelector('.rankWhy + ul.chg')"))),
     # 伸ばした曲が12曲（長い曲名・モード・印・前 → 今の精度など。枠は10曲が入る高さ）・抜かれた人も多い。狭い時は曲の PP を下の段に
@@ -143,6 +143,15 @@ STATES = [
                                             a.until("!!document.querySelector('.modal .srcChoice')"))),
     ('recommend', 'diffDialogSs', lambda a: (ss_set(a), a.open('recommend'), a.click_sel('.diffSetBtn'),
                                              a.until("!!document.querySelector('.modal .srcChoice')"))),
+    # BL＋SS のセット（v2.2.0）: 一覧（★・総PP・国内順位が BL と SS の2行・まとめも2つ）・プレイ済みの曲を開いた（ScoreSaber の分の説明・ランキングのボタンが2つ）・
+    # ScoreSaber のプレイヤーを外した後の案内・設定（取り先の欄・[BL+SS] の名前・隠す項目は無い）・ホームの ScoreSaber の表示の振り返り（BL+SS の印のタブ）
+    ('recommend', 'bothSet', lambda a: (both_set(a), a.open('recommend'), a.until("document.querySelectorAll('.sumBoth .sumSide').length===2"))),
+    ('recommend', 'bothReason', lambda a: (both_set(a), a.open('recommend'), a.click_sel('.recList .recRow:has(.badge.played) .songName'),
+                                           a.until("!!document.querySelector('.reasons .ssWhy') && !!document.querySelector('.reasons .ssLb')"))),
+    ('recommend', 'bothNoPlayer', lambda a: (both_set(a), a.serve.SETTINGS.update({'ss_player_id': ''}), a.open('recommend'),
+                                             a.until("!!document.querySelector('.card.empty') && !!document.querySelector('.presetTabs')"))),
+    ('settings', 'bothSet', lambda a: (both_set(a), a.open('settings'), a.js("document.getElementById('setPreset').scrollIntoView(); true"))),
+    ('home', 'bothSs', lambda a: (both_home(a), a.open('home'), a.until("!!document.querySelector('.revTabs .srcMark.both')"))),
     # 設定: ScoreSaber のプレイヤーを名前で探した（候補が10人）・ScoreSaber のセット（取り先の欄・隠した項目の説明・名前の [SS]）
     ('settings', 'ssPlayer', lambda a: ss_search(a)),
     ('settings', 'ssSet', lambda a: (ss_set(a), a.open('settings'), a.js("document.getElementById('setPreset').scrollIntoView(); true"))),
@@ -316,6 +325,20 @@ def ss_set(a):
     """ScoreSaber のプレイヤーを入れ、p1 を写した ScoreSaber のセット（名前「ScoreSaber」）を足して開く。返り値はその id"""
     ss_player(a)
     return a.serve._api_presets_add({'name': 'ScoreSaber', 'copyFrom': 'p1', 'source': 'ss'})['id']
+
+
+def both_set(a):
+    """ScoreSaber のプレイヤーを入れ、p1 を写した BL＋SS のセット（名前「両方」）を足して開く。返り値はその id"""
+    ss_player(a)
+    return a.serve._api_presets_add({'name': '両方', 'copyFrom': 'p1', 'source': 'both'})['id']
+
+
+def both_home(a):
+    """ScoreSaber のセットと BL＋SS のセットを出力し、ホームを ScoreSaber の表示にする"""
+    ss_home(a)
+    b = both_set(a)
+    a.serve._api_export_file({'preset': b})
+    return b
 
 
 def ss_home(a):
@@ -584,7 +607,7 @@ LARGE_STATES = ('recommend-songs', 'recommend-songsEmpty', 'recommend-songsSets'
                 'home-presets', 'home-manyPassed', 'home-rankWhy', 'home-rankWhyList', 'home-manyImproved', 'home-replays', 'recommend-replays', 'similar-replays', 'home-chgWidth', 'home-sinceExport', 'home-avatar', 'recommend-tabDrag', 'recommend-diffSets', 'recommend-custom', 'recommend-diffDialog', 'settings-diffSets',
                 'recommend-rebuildDialog', 'recommend-allButtons', 'recommend-rebuildingAll', 'recommend-coverCustom', 'settings-coverDialog', 'home-setupPlayer', 'home-setupFetch', 'home-setupReady', 'home-setupStats', 'home-statsPrivate', 'home-statsDialog', 'recommend-statsWarn',
                 'settings-updatePrompt', 'settings-reportDialog', 'recommend-ssSet', 'recommend-ssReason', 'recommend-ssNoPlayer',
-                'recommend-addPresetSs', 'recommend-diffDialogSs', 'settings-ssPlayer', 'settings-ssSet', 'similar-ssSet', 'home-ssHome',
+                'recommend-bothSet', 'recommend-bothReason', 'recommend-bothNoPlayer', 'settings-bothSet', 'home-bothSs', 'recommend-addPresetSs', 'recommend-diffDialogSs', 'settings-ssPlayer', 'settings-ssSet', 'similar-ssSet', 'home-ssHome',
                 'home-ssNoData', 'home-ssIcons', 'home-ssAsk', 'home-ssWizard', 'settings-ssWizard', 'home-ssWizardFetch', 'home-ssWizardReady', 'home-refreshBoth',
                 'recommend-player', 'recommend-playerDialog')
 

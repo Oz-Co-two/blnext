@@ -38,13 +38,15 @@ def _f(v):
 
 def _i(v):
     try:
-        return int(float(v))
+        n = int(float(v))
     except (TypeError, ValueError, OverflowError):   # 無限大（"Infinity"・1e400）も値なし
         return None
+    return n if -2 ** 63 <= n < 2 ** 63 else None   # DB（SQLite）の整数に入らない大きさも値なし
 
 
 def _s(v):
-    return v if isinstance(v, str) else ('' if v is None else str(v))
+    s = v if isinstance(v, str) else ('' if v is None else str(v))
+    return s.encode('utf-8', 'replace').decode('utf-8')   # 対になっていないサロゲート（JSON の "\ud83d" だけの字）は DB に保存できず、取得全体が止まる
 
 
 def _ratings_json(mr):

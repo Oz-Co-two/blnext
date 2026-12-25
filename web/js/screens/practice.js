@@ -12,7 +12,7 @@ import { t, tf } from '../i18n.js';
 import { h, fmt, songCover } from '../util.js';
 import { when, daysAgo, dateDays, pct, diffName, mmss, starRange, featLine, headRow, sortBy, dragRows, listKeys } from '../listparts.js';
 import { toast } from '../main.js';
-import { P, showMarks, deleteButton, modeName } from '../presets.js';
+import { P, showMarks, srcText, mapSource, deleteButton, modeName } from '../presets.js';
 import { apply, archive, dialog, errText, pickName, sendDialog } from '../practicelists.js';
 import { findDialog, importDialog } from '../practicecollect.js';
 import { coverButton } from '../cover.js';
@@ -358,7 +358,7 @@ function setsDialog(){
   const id = D.list.id, msg = h('p', {class: 'err small', role: 'status'}), box = h('div', {class: 'prPickList'});
   const marks = showMarks();
   const pick = h('select', {id: 'prSet', onchange: () => fill()}, P.list.map(p => h('option', {value: p.id, selected: p.id === P.active},
-    (marks ? (p.source === 'ss' ? '[SS] ' : '[BL] ') : '') + p.name)));
+    (marks ? `[${srcText(p.source)}] ` : '') + p.name)));
   let songs = [], on = new Set();
   const all = h('button', {class: 'small', onclick: () => {
     const free = songs.filter(s => !s.has);
@@ -402,7 +402,7 @@ function setsDialog(){
       s.has ? h('span', {class: 'okText small'}, '✓ ', t('pr.has', 'もう入っています')) : null))));
   }
   async function put_(){
-    const source = (P.list.find(p => p.id === pick.value) || {}).source || 'bl';
+    const source = mapSource((P.list.find(p => p.id === pick.value) || {}).source);   // 曲の譜面の ID の取り先（BL＋SS のセットは BeatLeader）
     ok.disabled = true;
     const r = await api('practice/songs/add', {to: id, preset: pick.value, songs: songs.filter(s => on.has(s.id)).map(s => ({source, id: s.id}))});
     if(!r.ok){ ok.disabled = false; msg.textContent = errText(r.error); return; }

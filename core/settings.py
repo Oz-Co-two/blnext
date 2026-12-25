@@ -45,8 +45,9 @@ SPEC = {
     'pool_below':           {'default': 100, 'kind': 'int', 'min': 0, 'max': 300},
     # 上の範囲の中から、ランクのスコアの多い順に何人を取って比べるか（model.pick_pool。2026-11-06 に 200人全員から変えた。根拠は 作者の調べ「比較対象の人数」）
     'pool_max':             {'default': 50, 'kind': 'int', 'min': 1, 'max': 600},
-    # データの取り先（2026-12-09。'bl'＝BeatLeader・'ss'＝ScoreSaber。セットごと。推定に使う DB・PP の式・プレイヤーが変わる。core/sources.py）
-    'source':               {'default': 'bl', 'kind': 'choice', 'choices': ('bl', 'ss')},
+    # データの取り先（2026-12-09。'bl'＝BeatLeader・'ss'＝ScoreSaber。セットごと。推定に使う DB・PP の式・プレイヤーが変わる。core/sources.py）。
+    # 'both'＝BL＋SS（2026-12-20。両方でランクの譜面だけから、両方の総PP が増える曲を選ぶ。core/estimate/both.py）
+    'source':               {'default': 'bl', 'kind': 'choice', 'choices': ('bl', 'ss', 'both')},
     # リスト
     'playlist_size':        {'default': 15, 'kind': 'int', 'min': 1, 'max': 50},
     'played_ratio':         {'default': 70, 'kind': 'int', 'min': 0, 'max': 100},   # %
@@ -83,7 +84,8 @@ SPEC = {
     # チャレンジング 1.0。2026-11-01 に利用者が「上限は着実・標準・チャレンジングのリストの作り方の基準の調整にしてほしい」）。
     # 過去の再プレイの更新 39 回で、上限ちょうどだと大きく稼いだ更新が1回出なくなり（前の自己ベストが上限より上だった）、＋0.5% なら止めた更新は 0 回
     'acc_cap_margin':       {'default': 0.5, 'kind': 'float', 'min': 0, 'max': 5},
-    # オンのセットどうしでは同じ曲（別難易度も）を入れない（難しさ違いのセットを並べて比べる時に。同じ取り先どうし）。
+    # オンのセットどうしでは同じ曲（別難易度も）を入れない（難しさ違いのセットを並べて比べる時に。同じ取り先どうし。BL＋SS のセットの曲は
+    # BeatLeader のセットにも ScoreSaber のセットにも入れない＝serve.py の _other_songs）。
     # オンのセット全部（取り先をまたぐ）でクールダウンの値も共通（COOLDOWN_KEYS）
     'exclude_other_sets':   {'default': False, 'kind': 'bool'},
     # 計算
@@ -502,7 +504,7 @@ class Settings:
         for p in _presets_of(raw):
             if ('archived' in p) != archived:
                 continue
-            # source＝データの取り先（'bl' / 'ss'。タブの印・組のセットを取り先ごとに分けるのに使う）
+            # source＝データの取り先（'bl' / 'ss' / 'both'。タブの印・組のセットを取り先ごとに分けるのに使う）
             d = {'id': p['id'], 'name': p['name'], 'cover': p.get('cover'),
                  'source': _value('source', p['values'], SPEC['source']['default'])}
             if archived:
@@ -680,7 +682,8 @@ class Settings:
         """copy_from のセットを写して、難しさだけを変えたセットを levels（DIFFICULTY のキー）の分だけ足し、その id の並びを返す
         （遊び比べる用。並びは 着実 → 標準 → チャレンジング の順にそろえる。曲数 size・exclude_other_sets オン・難しさの段階の値・
         プレイリスト名とファイル名はセットごと）。levels が空・知らない段階・重複なら 'bad-levels'、size が曲数の範囲外なら 'bad-value'。
-        source（'bl' / 'ss'。省くと写すセットの取り先）は作るセットのデータの取り先（★の範囲の入れ直しは呼ぶ側＝serve.py）。
+        source（'bl' / 'ss'。省くと写すセットの取り先。写すセットが BL＋SS なら BeatLeader）は作るセットのデータの取り先（★の範囲の入れ直しは
+        呼ぶ側＝serve.py）。BL＋SS の難しさ違いのセットは作れない（'both' は 'bad-value'。2026-12-20 に利用者と決めた＝今あるセットに1つ足す使い方だけ）。
         同じ取り先に同じ名前のセットが1つでもあれば何も作らずに SettingsError('preset-exists', その名前を「・」でつないだ物)
         （取り先が違えば同じ名前でよい。タブの印で見分ける）、足すと上限を超えるなら 'too-many-presets'。
         ScoreSaber のセットのファイル名は blnext-ss-<段階>.bplist（BeatLeader の blnext-<段階>.bplist と別のファイル）。
@@ -691,6 +694,8 @@ class Settings:
         size = check('playlist_size', size)
         if source is not None:
             source = check('source', source)
+            if source == 'both':
+                raise SettingsError('bad-value', 'source')
         levels = [k for k in DIFFICULTY if k in levels]
         with self._lock:   # RLock なので add_preset・update をこの中から呼べる（途中で別の書き込みが割り込まない）
             presets = self.presets()
@@ -698,6 +703,7 @@ class Settings:
             if src is None and copy_from is not None:
                 raise SettingsError('no-preset', str(copy_from))
             to = source or (src['values']['source'] if src else SPEC['source']['default'])
+            to = 'bl' if to == 'both' else to
             nm = names()
             # 同じ段階のセットは、どの言語で作った名前でも「もうある」（日本語で作った「着実」と英語の Steady を両方作らない）
             taken = []

@@ -4,7 +4,7 @@
 //  - 難しさのスライダー（セットの中の項目をまとめて変える）と、難しさ違いのセットを一度に作る小さな画面
 //  - 組のセット（ほかのセットと同じ曲を入れないセットどうし）で「作り直す」時に、組全部を交互に選び直すかを選ぶ小さな画面
 //  - アーカイブ（使わないセットをしまっておき、後で戻す。serve.py の presets/archive・presets/restore）の小さな画面
-//  - データの取り先（BeatLeader / ScoreSaber。セットごとの設定 source）の印と選ぶ欄（2026-12-09。ScoreSaber 対応の段階 2）
+//  - データの取り先（BeatLeader / ScoreSaber / BL＋SS＝両方でランクの曲だけ。セットごとの設定 source）の印と選ぶ欄（2026-12-09。ScoreSaber 対応の段階 2）
 //  - 課題曲リスト（セットとは別の物。practicelists.js）のタブは、プレイリストの画面の時だけ右に続けて並べる
 import { api } from './api.js';
 import { t, tf } from './i18n.js';
@@ -42,17 +42,27 @@ export async function load(){
   return P;
 }
 
-// ---- データの取り先（BeatLeader / ScoreSaber） ----
+// ---- データの取り先（BeatLeader / ScoreSaber / BL＋SS） ----
 export const SRC_NAMES = {bl: 'BeatLeader', ss: 'ScoreSaber'};
-/** タブ・アーカイブの一覧に取り先の印を出すか。ScoreSaber を使う時（プレイヤーがある・ScoreSaber のセットがある）だけ
+/** 取り先の名前。BL＋SS（'both'）は両方の名前 */
+export const srcName = src => src === 'both' ? t('ps.srcBoth', 'BeatLeader＋ScoreSaber') : SRC_NAMES[src] || SRC_NAMES.bl;
+/** タブ・アーカイブの一覧に取り先の印を出すか。ScoreSaber を使う時（プレイヤーがある・ScoreSaber を使うセットがある）だけ
  *  （BeatLeader だけの人には全部のタブに同じ「BL」が並ぶだけなので出さない） */
-export const showMarks = () => !!P.ss || P.list.some(p => p.source === 'ss');
-/** 取り先の小さな印（「BL」「SS」の文字。色だけで分けない） */
+export const showMarks = () => !!P.ss || P.list.some(p => p.source === 'ss' || p.source === 'both');
+const SRC_TEXT = {bl: 'BL', ss: 'SS', both: 'BL+SS'};
+/** 取り先の印の文字（「BL」「SS」「BL+SS」。ゲームの中の名前の印・知らせ・選ぶ欄の頭では [] で囲む） */
+export const srcText = src => SRC_TEXT[src] || 'BL';
+/** セットの曲の譜面の ID がどちらの取り先の物か（BL＋SS のセットは BeatLeader。serve.py の sources.db_of と同じ） */
+export const mapSource = src => src === 'ss' ? 'ss' : 'bl';
+/** 取り先の小さな印（「BL」「SS」「BL+SS」の文字。色だけで分けない） */
 export function srcMark(src){
-  const ss = src === 'ss';
-  return h('span', {class: 'srcMark ' + (ss ? 'ss' : 'bl'), title: ss ? t('ps.srcSsTip', 'ScoreSaber のデータで作るセット')
-    : t('ps.srcBlTip', 'BeatLeader のデータで作るセット')}, ss ? 'SS' : 'BL');
+  const tip = {ss: () => t('ps.srcSsTip', 'ScoreSaber のデータで作るセット'), both: () => t('ps.srcBothTip', 'BeatLeader と ScoreSaber の両方でランクの曲から、両方の総PP が増える曲を選ぶセット')}[src]
+    || (() => t('ps.srcBlTip', 'BeatLeader のデータで作るセット'));
+  return h('span', {class: 'srcMark ' + (SRC_TEXT[src] ? src : 'bl'), title: tip()}, srcText(src));
 }
+/** 取り先を選ぶ欄の1つ（丸いボタン・印・名前）。attrs は input に付ける物 */
+export const srcOption = (v, attrs) => h('label', {class: 'chk srcOpt'}, h('input', {type: 'radio', value: v, ...attrs}), srcMark(v),
+  h('span', {}, v === 'both' ? t('ps.srcBothOpt', 'BeatLeader＋ScoreSaber（両方でランクの曲だけ）') : srcName(v)));
 /** ScoreSaber のセットでは効かないので、設定画面・条件の欄に出さない項目（BeatLeader にしか無いデータ＝挑戦の記録・pass／tech の評価・
  *  FC の精度・プレイ回数を使う物。docs/spec.md の「ScoreSaber 対応」の「推定（段階 1）」）。値は消さない（BeatLeader に戻すと効く）。
  *  クールダウンは BeatLeader の挑戦の記録も合わせて数える（assemble.read_other_plays）ので、初プレイの項目も ScoreSaber で効く */
@@ -60,15 +70,17 @@ export const SS_HIDDEN = new Set(['unplayed_pass_cap', 'min_clear', 'clear_facto
   'fc_gap_factor', 'stall_play_count', 'stall_days', 'unplayed_pass_drop', 'unplayed_tech_drop']);
 
 /** セットを足す・難しさ違いのセットを作る小さな画面の「データの取り先」の欄（ScoreSaber のプレイヤーがある時だけ出す。無ければ null）。
+ *  both: BL＋SS も選べるか（難しさ違いのセットでは選べない＝今あるセットに1つ足す使い方だけ）。
  *  value() は選んだ取り先（欄が無ければ undefined＝写すセットの取り先のまま） */
-function sourceChoice(initial, onChange = null){
+function sourceChoice(initial, {onChange = null, both = false} = {}){
   if(!P.ss) return {el: null, value: () => undefined};
-  const name = 'src' + Math.random().toString(36).slice(2);
-  const opt = (v, label) => h('label', {class: 'chk srcOpt'},
-    h('input', {type: 'radio', name, value: v, checked: v === (initial || 'bl'), onchange: () => onChange && onChange(v)}), srcMark(v), h('span', {}, label));
+  const name = 'src' + Math.random().toString(36).slice(2), srcs = both ? ['bl', 'ss', 'both'] : ['bl', 'ss'];
+  const on = srcs.includes(initial) ? initial : 'bl';
+  const opt = v => srcOption(v, {name, checked: v === on, onchange: () => onChange && onChange(v)});
   const el = h('div', {class: 'cond srcChoice'}, h('span', {}, t('ps.src', 'データの取り先')),
-    h('div', {class: 'srcOpts', role: 'radiogroup'}, opt('bl', SRC_NAMES.bl), opt('ss', SRC_NAMES.ss)),
-    h('div', {class: 'mute small'}, t('ps.srcNote', '★の目盛りが違うので、写すセットと違う取り先にすると★の範囲をその取り先のデータで入れ直します。')));
+    h('div', {class: 'srcOpts', role: 'radiogroup'}, srcs.map(opt)),
+    h('div', {class: 'mute small'}, t('ps.srcNote', '★の目盛りが違うので、写すセットと違う取り先にすると★の範囲をその取り先のデータで入れ直します。'),
+      both ? t('ps.srcNoteBoth', 'BeatLeader＋ScoreSaber は BeatLeader の★を使います。') : null));
   return {el, value: () => { const x = el.querySelector('input:checked'); return x ? x.value : undefined; }};
 }
 
@@ -183,7 +195,7 @@ export function addDialog(onCreated){
   const name = h('input', {type: 'text', class: 'wide', maxlength: 30, 'data-i18n-ph': 'ps.namePh', placeholder: '例: ワンセイバー',
     onkeydown: e => { if(e.key === 'Enter') create(); }});
   const copy = h('input', {type: 'checkbox', checked: true});
-  const src = sourceChoice(cur ? cur.source : 'bl');
+  const src = sourceChoice(cur ? cur.source : 'bl', {both: true});
   const msg = h('p', {class: 'err small'});
   const box = h('div', {class: 'modal narrow', role: 'dialog', 'aria-modal': 'true'},
     h('h2', {}, t('ps.addTitle', 'セットを足す')),
@@ -283,7 +295,7 @@ const nameTaken = (name, src) => P.list.some(p => p.name === name && (p.source |
  *  セットが既にあれば出さない（ScoreSaber のプレイヤーが無ければ、選べるのは今のセットの取り先だけ） */
 export function difficultySetButton(onCreated){
   const names = P.diff.levels.map(l => l.setName);
-  const srcs = P.ss ? ['bl', 'ss'] : [(current() || {}).source || 'bl'];
+  const srcs = P.ss ? ['bl', 'ss'] : [mapSource((current() || {}).source)];
   if(!names.length || srcs.every(src => names.every(n => nameTaken(n, src)))) return null;
   return h('button', {class: 'small diffSetBtn', onclick: () => difficultySetDialog(onCreated),
     title: t('ps.dsTip', '今のセットを写して、難しさだけを変えたセットを作ります（遊び比べる用）')}, t('ps.dsBtn', '難しさ違いのセットを作る'));
@@ -304,13 +316,13 @@ export function difficultySetDialog(onCreated){
   const close = () => { back.remove(); document.removeEventListener('keydown', onEsc); };
   const onEsc = e => { if(e.key === 'Escape') close(); };
   const cur = current();
-  const src = sourceChoice(cur ? cur.source : 'bl', () => fillLevels());
+  const src = sourceChoice(cur ? cur.source : 'bl', {onChange: () => fillLevels()});   // BL＋SS のセットを写す時は、初めは BeatLeader
   const msg = h('p', {class: 'err small'});
   const levelsBox = h('div', {class: 'dsLevels'});
   let checks = [];
   /** 段階の欄（選んだ取り先で、同じ名前のセットがある段階は選べない。説明も取り先の物） */
   function fillLevels(){
-    const to = src.value() || (cur ? cur.source : 'bl') || 'bl';
+    const to = src.value() || mapSource(cur && cur.source);
     checks = P.diff.levels.map(lv => {
       const exists = nameTaken(lv.setName, to);
       const cb = h('input', {type: 'checkbox', value: lv.id, disabled: exists, checked: !exists && P.diff.setDefault.includes(lv.id)});
@@ -331,7 +343,7 @@ export function difficultySetDialog(onCreated){
       h('span', {class: 'condCtl'}, size, h('span', {class: 'mute small'}, t('set.u.playlist_size', '曲')))),
     src.el,
     h('ul', {class: 'small dsList'},
-      h('li', {}, P.ss ? t('ps.ds1Src', 'セットどうしで同じ曲（別の難易度も）は入れません（易しい方のセットから1曲ずつ交互に選びます。同じ取り先のセットどうしだけ）')
+      h('li', {}, P.ss ? t('ps.ds1Src', 'セットどうしで同じ曲（別の難易度も）は入れません（易しい方のセットから1曲ずつ交互に選びます。同じ取り先のセットどうしだけ。これがオンの BL+SS のセットがあれば、その曲も入れません）')
         : t('ps.ds1', 'セットどうしで同じ曲（別の難易度も）は入れません（易しい方のセットから1曲ずつ交互に選びます）')),
       h('li', {}, t('ps.ds2', 'プレイリスト名とファイル名はセットごとに別にします（例: 次回 着実・blnext-steady.bplist）')),
       h('li', {}, t('ps.ds3', '「全部のセットを書き込む」でまとめてゲームに入れ、遊んだ後にホームの振り返りでセットごとの結果を比べられます'))),
@@ -500,7 +512,7 @@ export function archiveDialog(onPick){
     }}, t('ps.arBack', '戻す'));
     return h('li', {class: 'arItem', dataset: {preset: x.id}},
       h('div', {class: 'arInfo'},
-        h('b', {class: 'arName'}, showMarks() || x.source === 'ss' ? srcMark(x.source) : null, x.name),
+        h('b', {class: 'arName'}, showMarks() || x.source !== 'bl' ? srcMark(x.source) : null, x.name),
         h('div', {class: 'mute small'}, facts.join(t('ui.sep', '・'))),
         h('div', {class: 'mute small'}, h('span', {class: 'when'}, tf('ps.arAt', '{t} にアーカイブ', {t: md(x.archivedAt)})),
           x.lastExport ? [t('ui.slash', ' ／ '), h('span', {class: 'when'}, tf('ps.arExp', '最後の出力 {t}', {t: md(x.lastExport)}))] : null)),

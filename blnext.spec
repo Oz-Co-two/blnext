@@ -23,6 +23,12 @@ for pkg in ('webview', 'clr_loader', 'pythonnet'):
     except Exception:
         pass
 
+# webview・pythonnet の中にある PyInstaller 用のフック（ビルドの時だけ使う）は配らない。collect_all がこれも集めるので、
+# そのままだと PyInstaller 本体と、その部品（altgraph・pefile・pywin32-ctypes）まで exe に入る
+BUILD_ONLY = ['webview.__pyinstaller', 'pythonnet._pyinstaller', 'PyInstaller', 'altgraph', 'pefile', 'ordlookup', 'win32ctypes']
+hiddenimports = [m for m in hiddenimports if not any(m == x or m.startswith(x + '.') for x in BUILD_ONLY)]
+datas = [d for d in datas if not {'__pyinstaller', '_pyinstaller'} & set(d[1].replace('\\', '/').split('/'))]
+
 a = Analysis(
     ['app.py'],
     pathex=[HERE],
@@ -31,7 +37,7 @@ a = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[],
     runtime_hooks=[],
-    excludes=['tkinter'],
+    excludes=['tkinter'] + BUILD_ONLY,
     cipher=block_cipher,
     noarchive=False,
 )

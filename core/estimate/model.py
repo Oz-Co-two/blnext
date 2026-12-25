@@ -162,6 +162,8 @@ class Model:
     ceiling: object = None
     # 似ている人が足りない人か（FEW_SIMILAR）
     few_similar: bool = False
+    # BL＋SS のセットの、ScoreSaber の側（both.Side。both.py が model を写して付ける。BeatLeader・ScoreSaber のセットは None）
+    ss: object = None
 
     def eff_stars(self, stars, mode):
         """自分の曲線を読む★（モードの換算をした★）"""

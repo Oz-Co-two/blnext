@@ -242,6 +242,25 @@ def test_audio_link_is_refused(bs, monkeypatch):
         ls.read_audio(d)
 
 
+@pytest.mark.parametrize('v4', [False, True])
+def test_too_many_or_too_big_levels(bs, v4, monkeypatch):
+    """同じ難易度のファイルの名前を何万回も書いた曲（細工した物）は、読まずに「分からない」にする。読む大きさの合計にも上限"""
+    d, h = make_song(bs, 'a', v4=v4)
+    assert ls.folder_hash(d) == h
+    monkeypatch.setattr(ls, 'MAX_HASHED', 10)
+    assert ls.folder_hash(d) is None
+    monkeypatch.undo()
+    p = os.path.join(d, 'Info.dat')
+    with open(p, encoding='utf-8') as f:
+        doc = json.load(f)
+    many = (doc['difficultyBeatmaps'] if v4 else doc['_difficultyBeatmapSets'][0]['_difficultyBeatmaps'])
+    many += [many[0]] * 20000
+    with open(p, 'w', encoding='utf-8') as f:
+        json.dump(doc, f)
+    monkeypatch.setattr(ls, '_read', lambda path, limit, real=ls._read: real(path, limit) if path == p else pytest.fail('難易度のファイルを読んだ'))
+    assert ls.folder_hash(d) is None
+
+
 def test_broken_info(bs):
     d, _ = make_song(bs, 'a')
     for text in ('{broken', '[]', '"x"', '[' * 100000, '{"_difficultyBeatmapSets": 5}', '{"audio": [], "difficultyBeatmaps": {"a": 1}}', '{"_difficultyBeatmapSets": [1, {"_difficultyBeatmaps": [null, {}]}]}'):

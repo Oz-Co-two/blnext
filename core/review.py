@@ -108,7 +108,7 @@ def record_export(store, model, items, runners, settings_values, path, now, pres
             for c in rows:
                 sc = model.my_scores.get(c['leaderboard_id']) or {}
                 # parts: 推定の内訳（recommend.estimate。リストを作った時の物。この内訳を持たない版で作ったリストの曲は None）。
-                # 直しごと（R1〜R5）の当たりを後で確かめるため。fcAcc は出力した時点の自己ベストの「FC していた場合の精度」（R1 の元）。
+                # 直しごと（R1〜R6）の当たりを後で確かめるため。fcAcc は出力した時点の自己ベストの「FC していた場合の精度」（R1 の元）。
                 # pUp・gainUp は推定の幅で見た自己ベストを超える見込みと超えた時の増え（見込みの当たりを後で確かめるため。無い版は None）。
                 # clear はクリアの見込み（clear.py。求めない曲は None）。ホームの振り返りの「出した時の見込み」（Σ クリアの見込み × gain。
                 # おすすめのまとめと同じ）に使う。このキーが無い記録（2026-11-01 より前）は Σ gain で出す。

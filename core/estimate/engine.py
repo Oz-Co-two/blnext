@@ -8,7 +8,8 @@ from . import model as M, recommend as R
 from .. import sources
 
 # source（データの取り先。ScoreSaber 対応）も入れる: 取り先が違うセットは別の DB・別の人なので、似ている人の画面のタブも分かれる。
-# player_id は取り先のプレイヤー（ScoreSaber のセットは ss_player_id の値。model_key）
+# player_id は取り先のプレイヤー（ScoreSaber のセットは ss_player_id の値。model_key）。BL＋SS のセットは BeatLeader のデータで推定するので、
+# 計算の設定が同じ BeatLeader のセットと同じ鍵になる（sources.db_of）
 MODEL_KEYS = ('player_id', 'pool_above', 'pool_below', 'pool_max', 'min_scores', 'self_half_life_days', 'min_overlap', 'overlap_shrink',
               'top_similar', 'source')
 EST_KEYS = ('min_similar_on_map', 'self_weight', 'similar_prior', 'fc_gap_factor', 'stall_play_count', 'stall_days',
@@ -24,8 +25,18 @@ def _key_str(v):
 def model_key(values):
     """曲線・残差・似ている人（model.build）に効く設定の値の組（values は1つのセットから見た全項目の値）。Engine はこの組ごとに
     model をためて、同じ組のセットどうしで共有する。似ている人の画面のタブも、この組でセットをまとめる（serve.py の _similar_groups）"""
-    v = {**values, 'player_id': sources.player_of(values), 'source': sources.of(values)}
+    v = {**values, 'player_id': sources.player_of(values), 'source': sources.db_of(sources.of(values))}
     return tuple(_key_str(v[k]) for k in MODEL_KEYS)
+
+
+def est_key(values):
+    """曲ごとの推定（recommend.estimate）に効く設定の値の組（model_key も入る）"""
+    return model_key(values) + tuple(_key_str(values[k]) for k in EST_KEYS)
+
+
+def data_key(store):
+    """その DB のデータの印（変わったら推定を作り直す。core/estimate/both.py も使う）"""
+    return store.meta('last_run_at'), store.meta('ranking_at'), store.meta('self_scores_synced_at')
 
 
 class Engine:
@@ -36,9 +47,6 @@ class Engine:
         self._models = OrderedDict()   # mkey → model（None＝データが無い）
         self._ests = OrderedDict()     # ekey → 推定の並び
         self._dk = None
-
-    def _data_key(self):
-        return (self.store.meta('last_run_at'), self.store.meta('ranking_at'), self.store.meta('self_scores_synced_at'))
 
     @staticmethod
     def _put(cache, key, value):
@@ -53,9 +61,9 @@ class Engine:
             # データの印と設定の値は鍵を取ってから読む。前に読むと、ほかの呼び出し（取得の後に先に作る serve.warm_engine など）の
             # 計算を待っている間に取得が終わった時、その呼び出しが新しいデータで作った結果を、待つ前の古い印で全部捨てて作り直した
             s = (settings or self.settings).values()
-            dk = self._data_key()
+            dk = data_key(self.store)
             mkey = model_key(s)
-            ekey = mkey + tuple(_key_str(s[k]) for k in EST_KEYS)
+            ekey = est_key(s)
             if dk != self._dk:   # データが変わったら全部作り直す
                 self._models.clear()
                 self._ests.clear()

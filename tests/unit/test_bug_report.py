@@ -119,3 +119,16 @@ def test_log_dir_is_where_logs_are_written():
     from core import logs
     d = logs.log_dir(serve.DATA_DIR)
     assert d == os.path.join(serve.DATA_DIR, 'logs') and os.path.isdir(d)
+
+
+def test_log_note_says_what_is_in_the_log():
+    # ログに入る物の説明は、出る所の全部で同じ（BeatLeader だけでなく ScoreSaber の ID・探した名前も入る。2026-12-25 まで書いていなかった）
+    from pathlib import Path
+    root = Path(serve.__file__).parent
+    read = lambda f: ' '.join((root / f).read_text(encoding='utf-8').replace('\\"', '"').split())
+    ja = 'BeatLeader・ScoreSaber に問い合わせた URL（あなたやほかの人のプレイヤー ID と、プレイヤーを探した時に入れた名前）と、'
+    en = "the URLs sent to BeatLeader and ScoreSaber (your and other players' IDs, and names you typed when searching for a player)"
+    where = {'serve.py': (1, 1), 'web/js/screens/settings.js': (2, 0), 'web/js/screens/guide.js': (1, 0), 'web/lang/en.json': (0, 3),
+             'README.md': (1, 0), 'README.en.md': (0, 1), 'はじめにお読みください.txt': (1, 1)}
+    assert {f: (read(f).count(ja), read(f).count(en)) for f in where} == where
+    assert ja in serve.ISSUE_BODY and en in serve.ISSUE_BODY_EN

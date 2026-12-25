@@ -58,6 +58,16 @@ SS_POOL = {'7%03d' % k for k in range(10, 21) if k != 15}   # 自分（15位）�
 
 
 # ---- そろえる・通信の口 ----
+def test_broken_character_in_a_name_does_not_stop_the_fetch(tmp_path):
+    # BeatLeader と同じ（test_fetch_refresh.py）: DB に保存できない字のある名前の人がいても、最後まで取る
+    fss = FakeSS()
+    fss.players[11]['name'] = 'abc\ud83d'
+    _, _, _, sst, _, r = make(tmp_path, fss=fss)
+    p = r.run_sync()
+    assert p['error'] is None and not p['warnings'] and sst.meta('last_run_at')
+    assert sst.q1('SELECT name FROM players WHERE player_id=?', (fss.players[11]['id'],))['name'] == 'abc?'
+
+
 
 def test_norm_score_uses_modified_accuracy_and_drops_modded_stars():
     x = {'score': {'id': 1, 'accuracy': 0.9, 'unmodifiedScore': 900000, 'modifiedScore': 855000, 'pp': 100.0, 'mods': ['NO'],
@@ -201,9 +211,9 @@ def test_song_details_shared_and_features_added(tmp_path, at):
     fss.calls.clear()
     at(T0 + 86400)
     r.run_sync()
-    assert fss.lists() == [] and len(fss.calls_to('/api/v2/leaderboards')) == 1   # ランク譜面の数だけを聞く
+    assert fss.lists() == [] and len(fss.watches()) == len(fss.calls_to('/api/v2/leaderboards')) == 3   # 見張りの3ページだけを聞く
     assert sst.meta('song_details_etag') == 'e1'
-    # ScoreSaber の★が変わった（自分のスコアのある譜面。全曲データの★は前の枠の物なので変わらない）: 自分の PP の上位の譜面の★で気づいて
+    # ScoreSaber の★が変わった（自分のスコアのある譜面。全曲データの★は前の枠の物なので変わらない）: 見張りで気づいて
     # 一覧を取り直し、自分のスコアを全部取り直す
     fss.maps[2] = ('5002', 9.9, fss.maps[2][2])
     fss.calls.clear()
@@ -238,12 +248,15 @@ def test_changing_player_fetches_all_again(tmp_path, at):
 
 
 def test_why_the_rank_dropped_from_real_fetches(tmp_path):
-    # ホームの、国内順位が下がった理由（views._rank_why。分け方は test_rank_why.py）が、本物の取得の書いた回からも出る（BeatLeader と ScoreSaber。
+    # ホームの、国内順位の動きの理由（views._rank_why。分け方は test_rank_why.py）が、本物の取得の書いた回からも出る（BeatLeader と ScoreSaber。
     # 250位なら 201〜300位のページと、離れた目標の順位のページだけを取る）
     from core import views
     bl, fss, st, sst, s, r = make(tmp_path, FakeBL(n_players=420, self_rank=250), FakeSS(n_players=420, self_rank=250))
     r.run_sync()
     assert views.home(st, s)['rankWhy'] is None and views.home(sst, s)['rankWhy'] is None
+    for store in (st, sst):                                   # 1回目の取得の後に出力した（数え始めは「前回の出力から」）
+        with store.tx():
+            store.conn.execute("INSERT INTO exports(run_id, exported_at, path, method) VALUES(1, ?, 'x', 'write')", (views.home(store, s)['dataAt'],))
     for f in (bl, fss):
         for rank in (220, 150):
             near = f.players[rank - 1]
@@ -252,5 +265,6 @@ def test_why_the_rank_dropped_from_real_fetches(tmp_path):
     for store in (st, sst):
         h = views.home(store, s)
         assert h['passed'] == h['passedBy'] == []
-        assert h['rankWhy'] == {'at': h['dataAt'], 'from': 250, 'to': 252, 'lo': 201, 'hi': 300, 'out': 1,
-                                'inNew': [{'name': 'New 220', 'countryRank': 221}], 'back': [], 'also': [], 'none': False}
+        assert h['peopleSince'] == {'at': h['prevAt'], 'to': h['dataAt'], 'exportAt': h['sinceExport']['exportAt']}
+        assert h['rankWhy'] == {'since': h['prevAt'], 'at': h['dataAt'], 'from': 250, 'to': 252, 'lo': 201, 'hi': 300, 'out': 1, 'rest': 0,
+                                'inNew': [{'name': 'New 220', 'countryRank': 221}], 'inGone': [], 'none': False}

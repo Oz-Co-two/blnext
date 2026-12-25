@@ -43,6 +43,7 @@ BeatLeader に加えて、ScoreSaber のデータでもプレイリストを作�
    ゲームの中のプレイリスト名の頭には「[BL]」「[SS]」が付きます（BeatLeader のプレイリストも、書き出すと頭に [BL] が付きます）。
 4. ホームの一番上の「表示」で、BeatLeader と ScoreSaber の表示を切り替えます。
 ほかのセットも、設定の「データの取り先」で ScoreSaber にできます（「＋ セットを足す」の時にも選べます）。
+「BeatLeader＋ScoreSaber」を選ぶと、両方でランクの曲だけから、両方の総PP が増える曲を選びます（ゲームの中の名前の頭は「[BL+SS]」です）。
 曲を押すと出る「自分のリプレイ」の「ScoreSaber で見る」で、ScoreSaber のページの自分のリプレイをブラウザで見られます（リプレイが残っている物だけ）。
 ScoreSaber には挑戦の記録と acc / pass / tech の評価が無いので、ScoreSaber のセットではクリアの見込みなどは出ません（自己ベストの JD も、BeatLeader のリプレイからだけ読むので出ません）。
 
@@ -65,7 +66,8 @@ ScoreSaber には挑戦の記録と acc / pass / tech の評価が無いので�
 - 動かない・おかしい時は、設定 → このアプリについて →「不具合を報告」で GitHub の Issues のページが開きます（GitHub のアカウントが要ります）。
   アプリの版と Windows の版は自動で入ります。起きたことと、その前にした操作を書いてください。
 - 同じ所の「ログのフォルダを開く」で開く logs の中のファイルを添えてもらえると、原因を調べやすくなります。
-  ログには BeatLeader に問い合わせた URL（あなたのプレイヤー ID）と、失敗した時はこのアプリのフォルダの場所が入ることがあります。
+  ログには BeatLeader・ScoreSaber に問い合わせた URL（あなたやほかの人のプレイヤー ID と、プレイヤーを探した時に入れた名前）と、
+  失敗した時はこのアプリのフォルダの場所が入ることがあります。
 - アプリが開かない時は、直接 https://github.com/Oz-Co-two/blnext/issues へ。logs のフォルダは blnext.exe の隣にあります。
 
 ■ 更新
@@ -125,6 +127,8 @@ The first time you start a new version, it asks "Use ScoreSaber too?" once ("Set
    Playlist names in the game start with "[BL]" or "[SS]" (BeatLeader playlists also get [BL] at the start when written).
 4. Switch between the BeatLeader and ScoreSaber views with "View" at the top of Home.
 Other presets can also use ScoreSaber with "Data source" in Settings (you can also choose it when adding a preset).
+With "BeatLeader + ScoreSaber", a preset uses only maps ranked on both and picks the ones that raise your total PP on both
+(its name in the game starts with "[BL+SS]").
 Click a song and press "Watch on ScoreSaber" under "Your replay" to watch your replay on ScoreSaber in your browser (only replays
 that are still kept).
 ScoreSaber has no attempt history or acc / pass / tech ratings, so ScoreSaber presets do not show the clear chance and so on
@@ -163,7 +167,8 @@ does not use other records such as your scores.
   (a GitHub account is required). The app version and your Windows version are filled in automatically. Please describe what happened
   and what you did just before.
 - Attaching the files in the logs folder opened by "Open log folder" in the same place makes the cause easier to find.
-  The log may contain the URLs sent to BeatLeader (your player ID) and, after a failure, the location of this app's folder.
+  The log may contain the URLs sent to BeatLeader and ScoreSaber (your and other players' IDs, and names you typed when searching
+  for a player) and, after a failure, the location of this app's folder.
 - If the app does not open, go to https://github.com/Oz-Co-two/blnext/issues directly. The logs folder is next to blnext.exe.
 
 * Updates

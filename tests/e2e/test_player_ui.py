@@ -199,7 +199,10 @@ def test_asks_once_per_screen(ui, monkeypatch):
     assert ui.js("document.querySelectorAll('.playBtn').length") == 3 and len(asked) == 1
     ui.click_sel('#nav button', text='ホーム')
     ui.until("!document.body.dataset.busy")
-    ui.wait(0.2)
+    end = time.time() + 10
+    while len(asked) < 2 and time.time() < end:   # 重い時は、聞くのが少し遅れる
+        time.sleep(0.05)
+    ui.wait(0.2)                                  # 2回より多く聞かないか
     assert len(asked) == 2 and 'hashes' in asked[0] and 'hashes' not in asked[1]
 
 

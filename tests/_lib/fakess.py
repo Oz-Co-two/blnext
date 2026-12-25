@@ -76,8 +76,12 @@ class FakeSS:
         return ([a for a, _ in c], [v for _, v in c]) if c else sspp.standard(self.stars_of(lb))
 
     def lists(self):
-        """ランク譜面の一覧を取った要求（件数だけを聞く limit=1 は除く）"""
-        return [q for q in self.calls_to('/api/v2/leaderboards') if q['limit'] != '1']
+        """ランク譜面の一覧を全部取る要求（古い順にページをめくる。見張りの watches は除く）"""
+        return [q for q in self.calls_to('/api/v2/leaderboards') if q['sortDirection'] == 'asc']
+
+    def watches(self):
+        """1日1回の見張りの要求（新しい順の1ページ。★の帯ごと）"""
+        return [q for q in self.calls_to('/api/v2/leaderboards') if q['sortDirection'] == 'desc']
 
     def song_hash(self, lb):
         return _hash('LB%03d' % (int(self.diffs.get(lb, (lb,))[0]) - 5000))
@@ -217,10 +221,15 @@ class FakeSS:
             return Resp({'data': items[(page - 1) * limit: page * limit], 'metadata': {'totalItems': len(items), 'page': page}},
                         headers=self.headers)
         if path == '/api/v2/leaderboards':
-            rows = [self._lb(lb, realm) for lb, _, _ in sorted(self.maps, key=lambda m: m[2]) if lb not in self.hidden]
-            rows += [self._lb(lb, realm) for lb in self.old_only] if realm == 1 else []
-            return Resp({'data': rows[(page - 1) * limit: page * limit],
-                         'metadata': {'totalItems': len(rows) + len(self.hidden), 'page': page}}, headers=self.headers)
+            rows = [self._lb(lb, realm) for lb in [l for l, _, _ in self.maps] + (list(self.old_only) if realm == 1 else [])]
+            # 本物と同じ: ★の絞り込みはその枠の★で境目を含み、totalItems は絞った後の数。作った日の順は sortBy を渡した時だけ
+            lo, hi = float(q.get('minStars', '-inf')), float(q.get('maxStars', 'inf'))
+            rows = [x for x in rows if lo <= x['realm']['stars'] <= hi]
+            if q.get('sortBy') == 'createdAt':
+                rows.sort(key=lambda x: _ts(x['createdAt']), reverse=q.get('sortDirection') == 'desc')
+            total = len(rows)
+            rows = [x for x in rows if str(x['id']) not in self.hidden]
+            return Resp({'data': rows[(page - 1) * limit: page * limit], 'metadata': {'totalItems': total, 'page': page}}, headers=self.headers)
         if path.startswith('/api/v2/maps/hash/'):
             song = self._song(parts[5], realm)
             if song is None:

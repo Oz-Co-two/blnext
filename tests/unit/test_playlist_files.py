@@ -93,6 +93,13 @@ def test_scan_folders_order_and_unreadable(tmp_path):
     assert pf.scan(str(tmp_path / 'none')) == ([], 0, False)
 
 
+def test_too_many_difficulties_of_one_song():
+    # 同じ曲を何度も並べて、毎回違うモードの名前を付けた物（細工した物）は、上限までで止める（まとめる計算が何十分も続かない）
+    d = parse(pl('x', [{'hash': A, 'difficulties': [{'characteristic': 'M%d' % (i * 50 + k), 'name': 'expert'} for k in range(50)]} for i in range(400)] + [
+        {'hash': B, 'difficulties': [{'characteristic': 'Standard', 'name': 'hard'}]}]))
+    assert [len(s['spec']) for s in d['songs']] == [pf.MAX_SPEC, 1] and d['songs'][0]['spec'][0] == ('M0', 'Expert')
+
+
 def test_limits(tmp_path, monkeypatch):
     root = tmp_path / 'Playlists'
     put(root, 'a.bplist', pl('a', [{'hash': '%040x' % i} for i in range(30)]))

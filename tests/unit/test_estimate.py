@@ -941,7 +941,7 @@ def test_estimate_fc_gap_skipped_far_below_curve(tmp_path, monkeypatch):
     st.close()
 
 
-PART_KEYS = {'base', 'mix', 'r1', 'r2', 'r3', 'r4', 'r5', 'cap', 'clip', 'r1Skipped'}
+PART_KEYS = {'base', 'mix', 'r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'cap', 'clip', 'r1Skipped'}
 
 
 def _parts_sum(p):
@@ -949,14 +949,16 @@ def _parts_sum(p):
 
 
 def test_estimate_parts_add_up(tmp_path, monkeypatch):
-    # 推定の内訳: base（曲線）＋ mix ＋ 付いた直し（r1・r2・r3・r5・r4）＋ cap（精度の上限で切った量）＋ clip（0〜上限で切った量）
+    # 推定の内訳: base（曲線）＋ mix ＋ 付いた直し（r1・r2・r3・r5・r4・r6）＋ cap（精度の上限で切った量）＋ clip（0〜上限で切った量）
     # ＝ est_acc。付かなかった直しは入れない。印と内訳がそろう（pb は R4 で動かした量が PB_FLAG_MIN 以上の時だけ）
     from core.estimate import model as M
     monkeypatch.setattr(M, 'CEIL_MIN', 5)  # 作り物の曲は★の窓の曲が少ないので、上限が付くように
     monkeypatch.setattr(CL, 'ATTEMPT_DAYS', 100000)   # 作り物の日時は古いので、挑戦の記録を読む期間の制限を外す
     st, s, eng = _fake_engine(tmp_path, monkeypatch)
     model, _ = eng.get()
-    lid, lid2 = [l for l in model.my_scores if l in model.me.residuals][:2]
+    lid, lid2, *rest = [l for l in model.my_scores if l in model.me.residuals]
+    for l in (lid, lid2, *rest[::2]):            # 作り物の自己ベストは古い（R6 の対象になる）ので、半分は新しくして R4 が付くように
+        model.my_scores[l] = dict(model.my_scores[l], timeset=model.built_at - 40 * 86400)
     model.me.residuals[lid] = 0.6          # 上限を超える推定（精度の上限で切った量 cap、上限が無ければ clip が出る）
     model.me.residuals[lid2] = 0.0         # R1 が付く曲（普通のミスの量 0.01 より 0.04 多い）
     model.my_scores[lid2] = dict(model.my_scores[lid2], fc_acc=model.my_scores[lid2]['acc'] + 0.05)
@@ -975,6 +977,8 @@ def test_estimate_parts_add_up(tmp_path, monkeypatch):
                 assert (flag in c['flags']) == (key in p)
             assert (('cleared1' in c['flags']) or ('cleared3' in c['flags'])) == ('r3' in p)
             assert ('pb' in c['flags']) == ('r4' in p and abs(p['r4']) >= R.PB_FLAG_MIN - 1e-6)
+            assert ('r6' in p) == ('old' in c['flags']) and not {'r4', 'r6'} <= set(p)
+            assert ('old' in c['flags']) <= ('cleared1' in c['flags'])
             assert ('r4' in p) <= (c['kind'] == 'played') and ('cap' not in p or 'cap' in c['flags'])
             assert all(p[k] != 0 for k in p if k not in ('base', 'mix'))
             seen |= set(p)
@@ -983,7 +987,7 @@ def test_estimate_parts_add_up(tmp_path, monkeypatch):
             assert top['parts']['cap'] < 0 and 'clip' not in top['parts'] and top['est_acc'] == top['acc_cap']['acc'] < R.ACC_MAX
         else:
             assert top['est_acc'] == R.ACC_MAX and top['parts']['clip'] < 0 and 'cap' not in top['parts']
-    assert {'r1', 'r2', 'r3', 'r4', 'r5', 'cap', 'clip'} <= seen
+    assert {'r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'cap', 'clip'} <= seen
     st.close()
 
 
@@ -1019,6 +1023,8 @@ def test_estimate_clear_days(tmp_path, monkeypatch):
     model.ceiling = None    # 精度の上限は外す（推定に効く R3 は R4 の後で (1 − R4_PB_WEIGHT) 倍）
     k = 1 - R.R4_PB_WEIGHT
     mine = [l for l in model.my_scores if l in model.me.residuals]
+    for l in mine:          # 自己ベストは 40 日前にする（60日以上前の1日だけの曲は R6 の対象で、R4 が付かない。test_estimate_old_pb）
+        model.my_scores[l] = dict(model.my_scores[l], timeset=model.built_at - 40 * 86400)
     by = lambda: {c['leaderboard_id']: c for c in R.estimate(st, model, s, model.built_at)}
     ins = lambda lid, ts, et: st.conn.execute(
         'INSERT INTO attempts(leaderboard_id, timeset, acc, end_type, modifiers) VALUES(?,?,?,?,?)', (lid, ts, 0.85, et, ''))
@@ -1039,7 +1045,7 @@ def test_estimate_clear_days(tmp_path, monkeypatch):
         p = got[l]['parts']
         want = (1 - ratio) * (1 - (p['base'] + p['mix']))
         return abs((got[l]['est_acc'] - base[l]['est_acc']) - k * want) < 2e-6 and abs(p['r3'] - want) < 2e-6
-    # 作り物の自己ベスト（2023 年）は挑戦の記録の始まりより前なので、数えた日は少なめ → 3日以上の曲だけ直す
+    # 自己ベスト（40日前）は挑戦の記録の始まり（30日前）より前なので、数えた日は少なめ → 3日以上の曲だけ直す
     assert 'cleared3' in got[many]['flags'] and moved(many, R.CLEAR_DAY_MANY) and got[many]['parts']['r3'] < 0
     assert all(abs(got[l]['est_acc'] - base[l]['est_acc']) < 1e-12 and 'cleared1' not in got[l]['flags'] for l in got if l != many)
     # 挑戦の記録が自己ベストより前から始まっていれば、自己ベストの日だけ（1日）の曲は上げる（失敗の日は数えない）
@@ -1159,6 +1165,147 @@ def test_estimate_r4_pulls_toward_best(tmp_path, monkeypatch):
     assert signs == {True, False}
     assert on[mine[0]]['est_acc'] < off[mine[0]]['est_acc'] and on[mine[1]]['est_acc'] > off[mine[1]]['est_acc']
     st.close()
+
+
+# ---- R6: 1日だけクリアした昔の自己ベスト（2026-12-23。作者の調べ「古い自己ベストの推定」） ----
+
+def test_old_pb_days_and_adjust():
+    # 対象は、クリアした日が1日だけと分かっていて（少なめでない）、自己ベストが 60 日以上前の曲。直しは古さに比例してミスの割合を
+    # 減らし（60日で 0・210日で 10%）、それより古くても増えない
+    assert (R.OLD_PB_DAYS, R.OLD_PB_SPAN, R.OLD_PB_GAIN) == (60, 150, 0.10)
+    now, day = 1_800_000_000, 86400
+    row = lambda d: {'timeset': now - round(d * day)}
+    assert [R.old_pb_days(1, False, row(d), now) for d in (0, 59, 60, 210, 900)] == [None, None, 60, 210, 900]
+    assert R.old_pb_days(1, False, {'timeset': now - 60 * day + 1}, now) is None        # 60日にちょうど1秒足りない
+    assert R.old_pb_days(1, True, row(90), now) is None                                  # 日の数が少なめ
+    assert R.old_pb_days(2, False, row(90), now) is None and R.old_pb_days(3, False, row(90), now) is None
+    assert R.old_pb_days(1, False, {'timeset': None}, now) is None and R.old_pb_days(1, False, row(-1), now) is None
+    adj = lambda d, acc: round(R.old_pb_adj(d, acc), 9)
+    assert [adj(d, 0.89) for d in (59, 60, 135, 210, 900)] == [0.0, 0.0, 0.0055, 0.011, 0.011]
+    assert adj(210, 0.98) == 0.002 and adj(210, 1.0) == 0.0 and adj(210, 1.2) == 0.0     # 1 を超える推定でもミスの割合は負にしない
+
+
+def test_old_pb_flag_text_matches_constants():
+    # 画面の文（日本語は recommend.js の FLAGS、英語は en.json）の日数と % は OLD_PB_* と同じ
+    web = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'web')
+    with open(os.path.join(web, 'js', 'screens', 'recommend.js'), encoding='utf-8') as f:
+        ja = next(x for x in f if x.startswith("  old: '"))
+    with open(os.path.join(web, 'lang', 'en.json'), encoding='utf-8') as f:
+        en = json.load(f)['rec.flag.old']
+    full, pct, top = R.OLD_PB_DAYS + R.OLD_PB_SPAN, 100 * R.OLD_PB_GAIN, 100 * R.old_pb_adj(9999, 0.89)
+    assert all(x in ja for x in ('%d日以上前' % R.OLD_PB_DAYS, '%d日以上前' % full, 'ミスを %.0f%%' % pct, '89% の曲で +' + '%.1f%%' % top))
+    assert all(x in en for x in ('%d or more days' % R.OLD_PB_DAYS, '%d or more days' % full, 'by %.0f%%' % pct, '+%.1f%% on a map at 89%%' % top))
+
+
+@pytest.fixture
+def old_pb(tmp_path, monkeypatch):
+    """挑戦の記録が 400 日前から始まる人。自分の自己ベストは全部 40 日前（1日だけクリア）で、曲ごとに変えて確かめる。
+    返り値は (store, 設定, model, 自分の結果がある譜面の並び, 自己ベストを n 日前にする関数, 推定, R6 を入れる前の版と同じ推定)"""
+    monkeypatch.setattr(CL, 'ATTEMPT_DAYS', 100000)
+    st, s, eng = _fake_engine(tmp_path, monkeypatch)
+    model, _ = eng.get()
+    model.ceiling = None
+    now = model.built_at
+    mine = [l for l in model.my_scores if l in model.me.residuals]
+
+    def pb_at(lid, days):
+        model.my_scores[lid] = dict(model.my_scores[lid], timeset=now - days * 86400)
+    for l in mine:
+        pb_at(l, 40)
+    with st.tx():
+        st.conn.execute('DELETE FROM attempts')
+        st.conn.execute('INSERT INTO attempts(leaderboard_id, timeset, acc, end_type, modifiers) VALUES(?,?,?,?,?)',
+                        ('LB079', now - 400 * 86400, 0.5, 2, ''))
+
+    def run():
+        return {c['leaderboard_id']: c for c in R.estimate(st, model, s, now)}
+
+    def before():
+        with monkeypatch.context() as m:
+            m.setattr(R, 'OLD_PB_DAYS', 10 ** 6)   # どの曲も対象にしない
+            return run()
+    yield SimpleNamespace(st=st, s=s, model=model, mine=mine, now=now, pb_at=pb_at, run=run, before=before)
+    st.close()
+
+
+def test_estimate_old_pb(old_pb):
+    # 60日以上前の1日だけクリアした曲: R4・R1 が付かず（印 pb・fc も無い）、R3 は全部の量が効き、古いほど R6 で上がる
+    o = old_pb
+    lids = dict(zip((59, 60, 135, 210, 380), o.mine))
+    for d, l in lids.items():
+        o.pb_at(l, d)
+    fc = lids[135]                                   # 対象でなければ R1（ミスの上乗せ）が付く曲
+    o.model.me.residuals[fc] = 0.0
+    o.model.my_scores[fc].update(fc_acc=o.model.my_scores[fc]['acc'] + 0.05, missed_notes=2, modifiers='')
+    got, was = o.run(), o.before()
+    assert got[lids[59]] == was[lids[59]] and 'r4' in got[lids[59]]['parts']
+    for d, l in lids.items():
+        if d == 59:
+            continue
+        c, a, p = got[l], was[l], got[l]['parts']
+        ratio = 0.10 * min(1, (d - 60) / 150)
+        r3 = 0.09 * (1 - (p['base'] + p['mix']))
+        assert 'old' in c['flags'] and 'cleared1' in c['flags'] and 'pb' not in c['flags'] and 'r4' not in p
+        assert 'old' not in a['flags'] and 'r4' in a['parts'] and 'r6' not in a['parts']
+        assert abs(p['r3'] - r3) < 2e-6                                                   # 半分にならない
+        assert 'r1' not in p and 'fc' not in c['flags']                                   # R6 の割合は R1 の無い推定で決めた
+        assert ('r1Skipped' in p) == ('r1' in a['parts']) == (l == fc) and p.get('r1Skipped') == a['parts'].get('r1')
+        pre = p['base'] + p['mix'] + p['r3']
+        assert abs(c['est_acc'] - (1 - (1 - pre) * (1 - ratio))) < 5e-6, d                # ミスの割合 × (1 − ratio)
+        assert ('r6' in p) == (d > 60) and abs(p.get('r6', 0.0) - ratio * (1 - pre)) < 5e-6
+        assert abs(_parts_sum(p) - c['est_acc']) < 1e-5 and c['center'] == c['est_acc']
+        # 増える総PP・超える見込みは、直した推定から求める
+        dist = R.AccDist(c['est_acc'], True)
+        assert abs(c['p_up'] - (1 - dist.cdf(c['best_acc']))) < 1e-9
+        assert c['confidence'] == a['confidence'] and c['clear'] == a['clear']
+    # ほかの曲は1ビットも変わらない
+    assert all(got[l] == was[l] for l in got if l not in lids.values())
+
+
+def test_estimate_old_pb_leaves_others(old_pb):
+    # 対象でない曲: 2日以上クリア・日の数が少なめ・NF だけ・未プレイ。挑戦の記録が無い人は、どの曲も変わらない
+    o = old_pb
+    two, many, partial, nf, target = o.mine[:5]
+    for l in (two, many, nf, target):
+        o.pb_at(l, 300)
+    o.pb_at(partial, 500)                             # 挑戦の記録の始まりより前
+    o.model.my_scores[nf]['modifiers'] = 'NF'
+    with o.st.tx():
+        for l, days in ((two, (250,)), (many, (250, 200)), (target, ())):
+            for d in days:
+                o.st.conn.execute('INSERT INTO attempts(leaderboard_id, timeset, acc, end_type, modifiers) VALUES(?,?,?,?,?)',
+                                  (l, o.now - d * 86400, 0.8, 1, ''))
+        # 後の日に失敗した・NF でクリアしただけの日は、クリアした日に数えない（対象のまま）
+        for d, et, mods in ((100, 2, ''), (90, 1, 'NF')):
+            o.st.conn.execute('INSERT INTO attempts(leaderboard_id, timeset, acc, end_type, modifiers) VALUES(?,?,?,?,?)',
+                              (target, o.now - d * 86400, 0.8, et, mods))
+    got, was = o.run(), o.before()
+    assert [l for l in got if got[l] != was[l]] == [target] == [l for l in got if 'old' in got[l]['flags']]
+    assert 'cleared3' in got[many]['flags'] and not {'cleared1', 'cleared3'} & set(got[two]['flags'] + got[partial]['flags'])
+    assert all('r4' in got[l]['parts'] for l in (two, many, partial))
+    assert any(c['kind'] == 'unplayed' for c in got.values())
+    with o.st.tx():
+        o.st.conn.execute('DELETE FROM attempts')
+    assert o.run() == o.before()
+
+
+def test_estimate_old_pb_stops_at_ceiling(old_pb):
+    # R6 の後に精度の上限で切る（推定の幅の中心は切る前の推定）。上限が無くても ACC_MAX を超えない
+    o = old_pb
+    lid, high = o.mine[:2]
+    o.pb_at(lid, 300)
+    o.pb_at(high, 300)
+    o.model.me.residuals[high] = 0.6
+    free = o.run()
+    assert free[high]['est_acc'] == R.ACC_MAX and 'r6' not in free[high]['parts'] and free[high]['parts']['clip'] < 0
+    margin = float(o.s.values()['acc_cap_margin']) / 100
+    p = free[lid]['parts']
+    cap = free[lid]['est_acc'] - p['r6'] / 2          # R6 が付く前は上限より下、付くと上限を超える
+    o.model.ceiling = lambda stars, mode, exclude=None: (cap - margin, high, 9, 0.5) if exclude == lid else (None, None, 0, None)
+    c = o.run()[lid]
+    assert abs(c['est_acc'] - cap) < 1e-12 and c['center'] == free[lid]['est_acc'] and c['parts']['r6'] == p['r6']
+    assert abs(c['parts']['cap'] + p['r6'] / 2) < 2e-6 and abs(_parts_sum(c['parts']) - c['est_acc']) < 1e-5
+    assert {'old', 'cap'} <= set(c['flags'])
 
 
 def test_acc_ceiling_window(monkeypatch):

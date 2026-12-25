@@ -22,6 +22,7 @@ MAX_DEPTH = 5                     # 下のフォルダの深さ
 MAX_BYTES = 20 * 1024 * 1024      # 1つのファイルの大きさ（画像が入るので大きめ）
 MAX_TOTAL = 300 * 1024 * 1024     # 一覧を作る時に読む大きさの合計
 MAX_SONGS = 1000                  # 1つのプレイリストから読む曲の数
+MAX_SPEC = 100                    # 1曲の難易度の指定の数（モードと難易度の組は数十しかない。同じ曲を何度も並べて増やされると、まとめるのに時間がかかる）
 TITLE_LEN, NAME_LEN = 100, 200
 PLAYER_DATA = ('AppData', 'LocalLow', 'Hyperbolic Magnetism', 'Beat Saber', 'PlayerData.dat')   # 利用者のフォルダの下（どの版のゲームも同じ1つを使う）
 _LEVEL_ID = re.compile(r'custom_level_([0-9a-fA-F]{40})(?![0-9a-fA-F])')
@@ -149,7 +150,9 @@ def parse(data):
                 cut = True
                 break
             songs[h] = {'hash': h, 'name': clean(s.get('songName')) or clean(s.get('name')), 'mapper': clean(s.get('levelAuthorName')), 'spec': []}
-        songs[h]['spec'] += [x for x in _spec(s.get('difficulties')) if x not in songs[h]['spec']]
+        spec = songs[h]['spec']
+        if len(spec) < MAX_SPEC:
+            spec += [x for x in _spec(s.get('difficulties')) if x not in spec][:MAX_SPEC - len(spec)]
     return {'title': clean(d.get('playlistTitle'), TITLE_LEN), 'own': isinstance(sync, str) and sync.startswith(SYNC_PREFIX), 'cut': cut,
             'songs': list(songs.values())}
 

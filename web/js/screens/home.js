@@ -390,30 +390,44 @@ const brand = () => h('span', {class: 'brandMark'}, h('img', {src: '/icons/app.s
 // 並びは曲ごとの総PP の増えの大きい順（同じなら新しい順。2026-12-08 の利用者の要望「増えた有効 PP 順に」）で、core/views.py の
 // _improved_since が決めた順のまま出す
 function changes(d){
-  const none = !d.prevAt ? t('home.chgFirst', '次の更新から表示します') : t('home.chgNone', 'ありません');
-  const col = (key, title, count, items, render, extra = [], mark = null, note = null) => h('div', {class: 'chgCol', dataset: {key}},
-    h('h3', {}, title, items.length ? [' ', h('span', {class: 'chgCount'}, count), ...extra] : null, mark),
-    h('div', {class: 'chgBox'}, items.length ? [note, h('ul', {class: 'chg'}, items.map(render))] : note || h('p', {class: 'mute small'}, none)));
+  // since は比べる時点があるか（無ければ「次の更新から」）、sub は見出しの下の日付（人の列だけ）
+  const col = (key, title, since, count, items, render, {extra = [], mark = null, sub = null, note = null} = {}) => h('div', {class: 'chgCol', dataset: {key}},
+    h('div', {class: 'chgHead'}, h('h3', {}, title, items.length ? [' ', h('span', {class: 'chgCount'}, count), ...extra] : null, mark), sub),
+    h('div', {class: 'chgBox'}, items.length ? [note, h('ul', {class: 'chg'}, items.map(render))]
+      : note || h('p', {class: 'mute small'}, since ? t('home.chgNone', 'ありません') : t('home.chgFirst', '次の更新から表示します'))));
   const totalGain = h('span', {class: 'chgGain', title: t('home.chgGainAllTip',
     '伸ばした曲（初めてクリアした曲も）を全部入れた時の総PP（重み付きの合計）の増え')},
     t('home.chgGainAll', '総PP'), ' ', delta(d.improvedGain, 2, true));
   const person = x => h('li', {}, h('span', {class: 'name'}, x.name), h('span', {class: 'num mute'}, '#' + fmt(x.countryRank)));
-  const people = (key, title, items, note) => col(key, title, tf('home.chgCount', '{n}人', {n: items.length}), items, person, [], null, note);
+  const people = (key, title, items, note) => col(key, title, d.peopleSince, tf('home.chgCount', '{n}人', {n: items.length}), items, person,
+    {sub: peopleSince(d), note});
   const grid = h('div', {class: 'chgGrid'},
-    col('improved', t('home.improved', '自分が伸ばした曲'), [tf('home.chgSongs', '{n}曲', {n: d.improved.length}), improvedSplit(d.improved)],
-      d.improved, improvedSong, [' ', totalGain], brand()),
+    col('improved', t('home.improved', '自分が伸ばした曲'), d.prevAt, [tf('home.chgSongs', '{n}曲', {n: d.improved.length}), improvedSplit(d.improved)],
+      d.improved, improvedSong, {extra: [' ', totalGain], mark: brand()}),
     people('passed', t('home.passed', '抜いた人'), d.passed),
     people('passedBy', t('home.passedBy', '抜かれた人'), d.passedBy, rankWhy(d.rankWhy, !d.passedBy.length)));
   chgWidth(grid, d.improvedWidth);
   return h('section', {class: 'card'},
     h('div', {class: 'cardHead'}, h('h2', {}, t('home.changes', '前回からの変化')),
-      d.prevAt ? h('span', {class: 'mute small when'}, tf('home.since', '{t} から', {t: when(d.prevAt)})) : null),
+      d.prevAt ? h('span', {class: 'mute small when'}, tf('home.improvedSince', '伸ばした曲は {t} から', {t: when(d.prevAt)})) : null),
     grid);
 }
 
-// 国内順位が下がった理由（core/views.py の _rank_why。2026-12-17 の利用者の要望「ずれがあるときだけ、抜かれた人の欄の中に」）。国内順位は自分の上下の
-// ページだけを取るので、範囲の外で人が増えると、抜かれた人がいないのに下がる。取得した範囲を順位の数字で示して短く出し（「範囲の外で動いた」のような
-// 大ざっぱな文にしない）、細かい事（どの更新か・分からない事）は文に指を置くと出る。一覧に人がいれば一覧の上に置き、いなければ（empty）「ありません」の
+/** 抜いた人・抜かれた人の列の見出しに出す、数え始めた時（core/views.py の _people）。ふだんは「前回の出力から」＝カードの差と同じ期間で、書く時刻も
+ *  カードと同じ出力の時刻。出力した後にまだ更新していない時などは、伸ばした曲と同じ時からで、その取得の時刻を書く（2026-12-24 の利用者の指摘） */
+function peopleSince(d){
+  const p = d.peopleSince, se = sinceExport(d);
+  if(!p) return null;
+  const tip = tf('home.peopleSpanTip', '{a} の更新の国内順位と、{b} の更新の国内順位を比べています。', {a: when(p.at), b: when(p.to)});
+  return h('div', {class: 'chgSince mute small when',
+    title: p.exportAt || (se && se.at < d.dataAt) ? tip : tip + '\n' + t('home.peopleWaitTip', '出力した後に更新すると、前回の出力から数えます。')},
+  p.exportAt ? tf('home.peopleExport', '前回の出力（{t}）から', {t: when(p.exportAt)}) : tf('home.since', '{t} から', {t: when(p.at)}));
+}
+
+// 国内順位の動きの理由（core/views.py の _rank_why。2026-12-17 の利用者の要望「ずれがあるときだけ、抜かれた人の欄の中に」）。国内順位は自分の上下の
+// ページだけを取るので、範囲の外で人が増えると、抜かれた人がいないのに下がり、減ると、抜かれたのに同じ順位のまま・抜いた人数より上がる（下がった時だけでなく、2 つの列の人数と順位の動きが合わなければいつも出す）。取得した範囲を順位の数字で示して短く出し（「範囲の外で動いた」のような
+// 大ざっぱな文にしない）、細かい事（比べた更新・いなくなった人の名前・分からない事）は文に指を置くと出る。2 つの列と同じ期間の合計で、入った人も
+// いなくなった人も出すので、抜かれた人 − 抜いた人 と文の数を足すとカードの順位の差になる。一覧に人がいれば一覧の上に置き、いなければ（empty）「ありません」の
 // 代わりに出す（範囲の外で抜かれたかもしれないので「ありません」はうそになる＝利用者の指摘。「〜位の中にはいません」も、言い切れる w.none の時だけ）
 const WHY_NAMES = 3;   // 1つの文に出す名前の数（残りは「ほか n人」。全員は文に指を置くと出る）
 
@@ -421,24 +435,32 @@ function rankWhy(w, empty){
   if(!w) return null;
   const v = {a: fmt(w.from), b: fmt(w.to), lo: fmt(w.lo), hi: fmt(w.hi)}, sep = t('ui.sep', '・'), lines = [];
   const names = rows => rows.map(x => tf('home.why.who', '{rank}位 {name}', {rank: fmt(x.countryRank), name: x.name}));
-  const add = (text, tip = '', rows = []) => lines.push({text, tip: [tf('home.why.tip', '{t} の更新で下がった分です', {t: when(w.at)}), tip,
-    rows.length > WHY_NAMES ? names(rows).join(sep) : ''].filter(Boolean).join('\n')});
+  const span = tf('home.why.span', '{a} の更新から {b} の更新までの、国内順位の動きです', {a: when(w.since), b: when(w.at)});
+  const rest = w.rest && (w.out || w.inNew.length || w.inGone.length) ? t('home.why.restTip', '取得している間に順位が動いたため、人数を足しても順位の動きと合わない分があります（内訳は分かりません）') : '';
+  const add = (text, ...tips) => lines.push({text, tip: [span, ...tips, rest].filter(Boolean).join('\n')});
   const who = rows => names(rows.slice(0, WHY_NAMES)).join(sep) + (rows.length > WHY_NAMES ? tf('home.why.more', ' ほか{n}人', {n: fmt(rows.length - WHY_NAMES)}) : '');
-  const none = empty && w.none && w.out, named = !w.out && (w.inNew.length || w.back.length || w.also.length);   // named: 名前の文から始まる
-  if(none) lines.push({text: tf('home.why.none', '{lo}〜{hi}位の中にはいません', v), tip: null});
-  if(w.out) add(tf('home.why.out', '{lo}位より上に {n}人入りました', {lo: v.lo, n: fmt(w.out)}));
+  const none = empty && w.none, same = w.from === w.to;
+  // 「いなくなりました」の行が続く時は、だれの事か分かるように書く（「中にはいません」に続くと、同じ人の事に読める）
+  if(none) lines.push({tip: null, text: w.out < 0 || w.inGone.length ? tf('home.why.noneBy', '{lo}〜{hi}位の中に、抜かれた人はいません', v)
+    : tf('home.why.none', '{lo}〜{hi}位の中にはいません', v)});
+  if(w.out > 0) add(tf('home.why.out', '{lo}位より上に {n}人入りました', {lo: v.lo, n: fmt(w.out)}));
+  if(w.out < 0) add(tf('home.why.outGone', '{lo}位より上から {n}人いなくなりました', {lo: v.lo, n: fmt(-w.out)}));
   if(w.inNew.length) add(tf('home.why.inNew', '範囲の中に {n}人入りました（{who}）', {n: fmt(w.inNew.length), who: who(w.inNew)}),
-    t('home.why.inNewTip', 'ランキングに戻ってきた人か、範囲の下から上がってきた人です（どちらかは分かりません）'), w.inNew);
-  if(w.back.length) add(tf('home.why.back', '抜き返された人: {who}', {who: who(w.back)}),
-    t('home.why.backTip', '一覧は、比べる時点と今の順位だけを比べるので、途中で抜いた後に抜き返された人は出ません'), w.back);
-  if(w.also.length) add(tf('home.why.also', 'ほかに抜かれた人: {who}', {who: who(w.also)}), '', w.also);
+    t('home.why.inNewTip', 'ランキングに戻ってきた人か、範囲の下から上がってきた人です（どちらかは分かりません）'),
+    w.inNew.length > WHY_NAMES ? names(w.inNew).join(sep) : '');
+  if(w.inGone.length) add(tf('home.why.inGone', '範囲の中から {n}人いなくなりました', {n: fmt(w.inGone.length)}),
+    t('home.why.inGoneTip', 'ランキングからいなくなった人か、範囲の下へ下がった人です（どちらかは分かりません）'),
+    tf('home.why.inGoneWho', '前の順位: {who}', {who: names(w.inGone).join(sep)}));
   const unknownTip = t('home.why.unknownTip', '1回で大きく動いた時や、取得している間に順位が動いた時は、内訳を分けられません');
-  if(!lines.length && !empty) add(tf('home.why.unknown', '{a}位 → {b}位。取得しているのは {lo}〜{hi}位なので、ほかの動きは分かりません', v), unknownTip);
+  if(!lines.length && (!empty || w.to <= w.from)) add(same ? tf('home.why.unknownSame', '{a}位のまま。取得しているのは {lo}〜{hi}位なので、ほかの動きは分かりません', v)
+    : tf('home.why.unknown', '{a}位 → {b}位。取得しているのは {lo}〜{hi}位なので、ほかの動きは分かりません', v), unknownTip);
   else{
     if(!lines.length) add(t('home.why.unknownWho', 'だれに抜かれたかは分かりません'), unknownTip);
-    if(none) lines[1].text += tf('home.why.move', '（{a}位 → {b}位）', v);   // 範囲は1行目に出ている
-    else if(!named) lines[0].text += tf('home.why.range', '（{a}位 → {b}位。取得しているのは {lo}〜{hi}位）', v);
-    else add(tf('home.why.tail', '{a}位 → {b}位。取得しているのは {lo}〜{hi}位', v));   // 名前の文に続けると、その人の順位に見える
+    // 範囲は、none なら1行目に出ている。1行目が名前の文（inNew）なら、最後の行に分ける（続けると、その人の順位に見える）
+    if(none) lines[1].text += same ? tf('home.why.moveSame', '（{a}位のまま）', v) : tf('home.why.move', '（{a}位 → {b}位）', v);
+    else if(w.out || !w.inNew.length) lines[0].text += same ? tf('home.why.rangeSame', '（{a}位のまま。取得しているのは {lo}〜{hi}位）', v)
+      : tf('home.why.range', '（{a}位 → {b}位。取得しているのは {lo}〜{hi}位）', v);
+    else add(same ? tf('home.why.tailSame', '{a}位のまま。取得しているのは {lo}〜{hi}位', v) : tf('home.why.tail', '{a}位 → {b}位。取得しているのは {lo}〜{hi}位', v));
   }
   return h('div', {class: 'rankWhy'}, lines.map(x => h('p', {title: x.tip}, x.text)));
 }
@@ -699,7 +721,7 @@ function revSummary(r){
     h('span', {class: 'revSumGain', title: t('home.revSumGainTip',
       'このリストの曲で増えた総PP（重み付きの合計）。出力の時点の自己ベストの並びに、このリストの新しい自己ベストを全部入れた時の差です。')},
       t('home.revSumGain', '総PP'), ' ', h('b', {class: 'delta ' + (r.gain >= 0.005 ? 'good' : 'flat')}, plus(r.gain))),
-    exp && h('span', {class: 'mute revSumExp', title: isSs()
+    exp && h('span', {class: 'mute revSumExp', title: isSs() && r.source !== 'both'   // BL＋SS のセットの出力には、ScoreSaber の表示でもクリアの見込みがある
       ? t('home.revExpTipSs', '出した時に見込んだ増え。曲ごとの「総PP見込み」の合計です（ScoreSaber のセットにはクリアの見込みがありません）。')
       : r.expectedClear ? t('home.revExpTip', '出した時に見込んだ増え。プレイリストの画面のまとめと同じく、曲ごとの「クリアの見込み × 総PP見込み」の合計です。')
       : t('home.revExpTipOld', 'この出力はクリアの見込みを残す前の版なので、曲ごとの総PP見込みをそのまま足しています（プレイリストの画面のまとめは、クリアの見込みを掛けた値で、これより小さめ）。')},

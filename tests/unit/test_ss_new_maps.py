@@ -64,9 +64,21 @@ class World:
         return len(self.fss.lists())
 
     def my_sorts(self):
-        """自分のスコアの取り方（1日1回の確かめで★を見る1ページ＝ランク譜面の数を聞いた後の最初の物は除く）"""
+        """自分のスコアの取り方（1日1回の見張りで★を見る1ページ＝見張りの要求がある回の最初の物は除く）"""
         sorts = [q['sort'] for q in self.fss.calls_to('/%s/scores' % self.fss.self_id)]
-        return set(sorts[1:] if len(self.fss.calls_to(LIST)) > self.lists() else sorts)
+        return set(sorts[1:] if self.fss.watches() else sorts)
+
+    def restar(self, **stars):
+        """譜面の★を付け直す（_5030=5.5 の形）"""
+        new = {k[1:]: v for k, v in stars.items()}
+        assert set(new) <= {m[0] for m in self.fss.maps}
+        self.fss.maps = [(lb, new.get(lb, st), t) for lb, st, t in self.fss.maps]
+
+    def watched(self):
+        """今の ScoreSaber で、見張りの各ページに載る譜面の ID（絞り無し・★7 以下・★7〜10・自分の PP の上位）"""
+        c = ssapi.SSClient('t', opener=self.fss)
+        pages = [[r['leaderboard_id'] for r in ssapi.newest_ranked(c, lo, hi)[0]] for lo, hi in ss_refresh.WATCH_STARS]
+        return pages + [[lb['leaderboard_id'] for _, lb in ssapi.scores_page(c, self.fss.self_id, 1, 'top')[0]]]
 
     def pool(self):
         """スコアを取った比較対象の人と取り方"""
@@ -166,20 +178,21 @@ def test_new_songs_are_fetched_one_by_one(world):
 def test_changed_stars_are_found_from_my_top_scores(world):
     # ★の付け直し: 全曲データには前の枠の★しか無いので、自分の PP の上位1ページの譜面の★で気づき、一覧を全部取る
     w = world
-    w.fss.maps[30] = ('5030', 9.9, w.fss.maps[30][2])                     # 自分のスコアが無い譜面だけ: 気づかない（30日ごとに一覧を取る時に直る）
+    w.restar(_5030=5.5)              # 自分のスコアが無く、新しい方のページにも無い譜面だけ: 気づかない（30日ごとに一覧を取る時に直る）
+    assert not any('5030' in p for p in w.watched())
     w.next(1, 'e1')
     assert w.songs() == [] and w.lists() == 0 and w.my_sorts() == {'recent'} and w.pool() == set() and w.lb('5030')['stars'] == 6.0
     top = [q for q in w.fss.calls_to('/%s/scores' % w.fss.self_id) if q['sort'] == 'top']
     assert [q['page'] for q in top] == ['1']                              # 確かめは1ページだけ
     lid = max(w.fss.my_scores, key=lambda x: w.fss._score(x, w.fss.my_scores[x])['score']['pp'])
-    i = next(k for k, m in enumerate(w.fss.maps) if m[0] == lid)
     with w.sst.tx():
         w.sst.conn.execute('UPDATE leaderboards SET pp_curve=?', ('[]',))
-    w.fss.maps[i] = (lid, 8.8, w.fss.maps[i][2])
+    w.restar(**{'_' + lid: 6.8})
+    assert [lid in p for p in w.watched()] == [False, False, False, True]    # 自分の上位のページにだけある
     w.next(2, 'e2')
     assert w.songs() == [] and w.lists() == WHOLE and w.my_sorts() == {'top'} and w.filled() == []
-    assert {r['stars'] for r in w.sst.q('SELECT stars FROM scores WHERE leaderboard_id=?', (lid,))} == {8.8}   # 比較対象のスコアの★も
-    assert w.lb('5030')['stars'] == 9.9 and w.lb(lid)['upload_time'] == 1500000000
+    assert {r['stars'] for r in w.sst.q('SELECT stars FROM scores WHERE leaderboard_id=?', (lid,))} == {6.8}   # 比較対象のスコアの★も
+    assert w.lb('5030')['stars'] == 5.5 and w.lb(lid)['upload_time'] == 1500000000
     gone = {r['leaderboard_id'] for r in w.sst.q('SELECT leaderboard_id FROM leaderboards WHERE pp_curve IS NULL AND status=3')}
     assert gone == {lid, '5030'}                                          # ★が変わった譜面の曲線だけ消える
     w.next(3, 'e3')
@@ -208,23 +221,134 @@ def test_the_number_of_ranked_maps_is_watched(world):
     assert w.lists() == WHOLE and json.loads(w.sst.meta('maps_gap')) == [43, 41, []]
 
 
-def test_watch_failure_does_not_stop_the_fetch(world):
-    # 数を聞けなかった: 何も変えず、次に確かめた時に
+WATCHES = [{'status': 'RANKED', 'limit': '5', 'page': '1', 'sortBy': 'createdAt', 'sortDirection': 'desc', 'realmId': '2', **band}
+           for band in ({}, {'maxStars': '7'}, {'minStars': '7', 'maxStars': '10'})]
+
+
+@pytest.fixture
+def bands(tmp_path, at):
+    """見張りの4つのページがどれも重ならない所: 新しい5件（5035〜）は★12、★7〜10 は 5025〜5034（1ページは 5030〜）で、★7 以下の1ページは
+    5020〜5024。自分のスコアは 5000〜5019 の物だけ。★12 の 5029 はどのページにも無い"""
+    def prepare(fss):
+        fss.maps = [(lb, 12.0 if i >= 35 or i == 29 else 8.0 if i >= 25 else st, t) for i, (lb, st, t) in enumerate(fss.maps)]
+    w = World(tmp_path, at, prepare)
+    pages = w.watched()
+    assert [sorted(p) for p in pages[:3]] == [['50%d' % i for i in range(a, a + 5)] for a in (35, 20, 30)]
+    assert len(pages[3]) == 5 and set(pages[3]) <= set(w.fss.my_scores)
+    return w
+
+
+@pytest.mark.parametrize('lid,stars', [('5037', 12.4), ('5022', 5.6), ('5032', 8.3)])
+def test_changed_stars_are_found_in_each_band(bands, lid, stars):
+    # 自分のスコアが無い譜面だけの★の付け直しにも、新しい譜面のページ（絞り無し・★7 以下・★7〜10）のどれかで気づいて、一覧を全部取る
+    w = bands
+    w.restar(**{'_' + lid: stars})
+    assert sum(lid in p for p in w.watched()) == 1 and lid not in w.fss.my_scores
+    p = w.next(1, 'e1')
+    assert p['warnings'] == [] and w.songs() == [] and w.lists() == WHOLE and w.lb(lid)['stars'] == stars
+    assert w.sst.meta('maps_fetched_at') == str(T0 + DAY) and w.sst.meta('maps_gap') is None
+    assert w.my_sorts() == {'recent'} and w.pool() == set() and w.filled() == []    # 自分のスコアの無い譜面: スコアは取り直さない
+    w.next(2, 'e2')
+    assert w.lists() == 0
+
+
+def test_changed_stars_outside_the_watched_pages_wait_for_the_whole_list(bands):
+    # 見張りのどのページにも無い譜面だけの付け直し（帯ごとに1つと、自分の上位でないスコアの譜面）は気づかず、30日ごとの取り直しで直る
+    w = bands
+    new = {'_5029': 12.5, '_5026': 8.4, '_5000': 3.1}
+    old = {k: w.lb(k[1:])['stars'] for k in new}
+    w.restar(**new)
+    assert '5000' in w.fss.my_scores and not {k[1:] for k in new} & {x for p in w.watched() for x in p}
+    w.next(1, 'e1')
+    assert w.lists() == 0 and {k: w.lb(k[1:])['stars'] for k in new} == old and w.sst.meta('maps_gap') is None
+    w.next(30, 'e30')
+    assert w.lists() == WHOLE and {k: w.lb(k[1:])['stars'] for k in new} == new
+
+
+def test_watch_requests(bands):
+    # 見張りの要求: 1日1回の確かめの時だけ、帯ごとに1ページと、自分の上位の1ページ。変化の無い日は、ほかに何も増えない
+    w = bands
+    w.next(1, 'e1')
+    assert w.fss.watches() == w.fss.calls_to(LIST) == WATCHES
+    day = [(p, q.get('sort')) for p, q in w.fss.calls]
+    w.run(1, 3600)                                                        # 同じ日の2回目: 見張りは無い
+    assert w.fss.calls_to(LIST) == []
+    for x in [(p, q.get('sort')) for p, q in w.fss.calls]:
+        day.remove(x)
+    assert day == [(LIST, None)] * 3 + [('/api/v2/players/%s/scores' % w.fss.self_id, 'top')]
+
+
+def test_the_number_is_read_from_the_page_without_a_band(bands):
+    # ランク譜面の数は絞り無しの応答の物（★で絞った応答の数は、その帯の数）。数だけが変わったのに気づき、食い違いの印にもその数が入る
+    w = bands
+    c = ssapi.SSClient('t', opener=w.fss)
+    assert [ssapi.newest_ranked(c, lo, hi)[1] for lo, hi in ss_refresh.WATCH_STARS] == [40, 25, 9]
+    w.next(1, 'e1')
+    assert w.lists() == 0 and w.sst.meta('maps_gap') is None
+    w.fss.maps.append(('5060', 12.0, 1700000000))                         # どの一覧にも出ないが、絞り無しの数にだけ入る
+    w.fss.hidden.add('5060')
+    w.run(2)
+    assert w.lists() == WHOLE and json.loads(w.sst.meta('maps_gap')) == [41, 40, []]
+
+
+@pytest.mark.parametrize('left', ['[41, 40, []]', '[40, 40, [["5001", 3.1, 3.3]]]'])
+def test_old_gap_is_cleared_when_nothing_differs(bands, left):
+    # 前の版が残した食い違いの印があっても、今は食い違いが無ければ取り直さずに消すだけ
+    w = bands
+    w.sst.set_meta('maps_gap', left)
+    w.next(1, 'e1')
+    assert w.lists() == 0 and w.sst.meta('maps_gap') is None
+
+
+def test_star_filter_of_the_fake_includes_the_edges():
+    # 作り物の ScoreSaber の★の絞り込みは、本物と同じ（境目を含む・見ている枠の★・新しい順）
+    fss = FakeSS()
+    fss.maps = [('5001', 7.0, 100), ('5002', 10.0, 300), ('5003', 6.99, 200), ('5004', 10.01, 400)]
+    c = ssapi.SSClient('t', opener=fss)
+    got = [[r['leaderboard_id'] for r in ssapi.newest_ranked(c, lo, hi)[0]] for lo, hi in ss_refresh.WATCH_STARS]
+    assert got == [['5004', '5002', '5003', '5001'], ['5003', '5001'], ['5002', '5001']]
+    assert [r['leaderboard_id'] for r in ssapi.ranked_page(c, 1)[0]] == ['5001', '5003', '5002', '5004']
+
+
+@pytest.mark.parametrize('broken', range(len(WATCHES)))
+def test_watch_failure_does_not_stop_the_fetch(world, broken):
+    # 見張りのどれか1つを聞けなかった: 何も変えずに取得は最後まで進み、次に確かめた時に気づく（聞けた分だけで決めない）
     w = world
     w.fss.rank('5050', 7.5)
+    w.restar(_5038=6.7)
     real = w.fss.__class__.__call__
 
     class Broken(w.fss.__class__):
         def __call__(self, req, timeout):
-            if 'limit=1&' in req.full_url:
+            res = real(self, req, timeout)
+            if self.calls[-1] == (LIST, WATCHES[broken]):
                 raise OSError('x')
-            return real(self, req, timeout)
+            return res
     w.fss.__class__ = Broken
     p = w.run(1)
+    assert WATCHES[broken] in w.fss.watches()
     assert p['warnings'] == [] and w.lists() == 0 and w.lb('5050') is None and w.sst.meta('last_run_at') == str(T0 + DAY)
+    assert w.lb('5038')['stars'] == 6.8
     w.fss.__class__ = FakeSS
     w.run(2)
-    assert w.lb('5050')['status'] == 3
+    assert w.lb('5050')['status'] == 3 and w.lb('5038')['stars'] == 6.7
+
+
+def test_cancel_while_watching(world):
+    # 見張りの途中で「やめる」: 失敗とはみなさず、そこで止まる
+    w = world
+    w.fss.rank('5050', 7.5)
+    real = w.fss.__class__.__call__
+
+    class Stop(w.fss.__class__):
+        def __call__(self, req, timeout):
+            if 'maxStars=7' in req.full_url:
+                w.r.cancel()
+            return real(self, req, timeout)
+    w.fss.__class__ = Stop
+    p = w.run(1)
+    assert p['cancelled'] and p['warnings'] == [] and w.fss.watches() == WATCHES[:2] and w.lists() == 0
+    assert w.fss.calls_to('/%s/scores' % w.fss.self_id) == [] and w.sst.meta('last_run_at') == str(T0)
 
 
 def test_unranked_map_is_removed(world):
@@ -320,14 +444,14 @@ def test_incomplete_list_is_completed_next_time(world):
 
 
 def test_whole_list_every_30_days(world):
-    # 変化が無くても一覧を全部取るのは 30日ごと（BeatLeader と同じ。自分の上位に無い譜面だけの★の付け直しはここで直る）
+    # 変化が無くても一覧を全部取るのは 30日ごと（BeatLeader と同じ。見張りのページに無い譜面だけの★の付け直しはここで直る）
     w = world
-    w.fss.maps[30] = ('5030', 9.9, w.fss.maps[30][2])
+    w.restar(_5030=5.5)
     for d in range(6, 30, 6):
         w.next(d, 'd%d' % d)
         assert w.lists() == 0 and w.lb('5030')['stars'] == 6.0, d
     w.next(30, 'd30')
-    assert w.lists() == WHOLE and w.sst.meta('maps_fetched_at') == str(T0 + 30 * DAY) and w.lb('5030')['stars'] == 9.9
+    assert w.lists() == WHOLE and w.sst.meta('maps_fetched_at') == str(T0 + 30 * DAY) and w.lb('5030')['stars'] == 5.5
 
 
 # ---- 新しいランク譜面の、比較対象のスコアを埋める ----
